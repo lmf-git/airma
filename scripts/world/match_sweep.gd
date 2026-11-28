@@ -195,7 +195,7 @@ func clear_mission() -> void:
 		Killstreaks.jammed[tm] = 0.0
 	for tm in Killstreaks.emp_t:
 		Killstreaks.emp_t[tm] = 0.0
-	Engine.time_scale = 1.0
+	world.slowmo.reset()
 	world.vision_fx.clear_flash()
 	if world.net != null and world.net.active:
 		world.net.match_reset()

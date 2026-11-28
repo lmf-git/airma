@@ -355,6 +355,8 @@ func tick_after_street(delta: float) -> void:
 	infantry_tests.tick_ladder_fall()
 	infantry_tests.tick_wreck_test()
 	infantry_tests.tick_mortar_test()
+	infantry_tests.tick_rest_test()
+	infantry_tests.tick_slow_test()
 	infantry_tests.tick_stall_test()
 	infantry_tests.tick_gun_shots()
 	streak_tests.tick_drop()

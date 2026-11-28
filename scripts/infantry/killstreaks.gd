@@ -503,8 +503,19 @@ func spawn_streak_heli(team: int, back: Vector3) -> AIHeli:
 	h.patrol_t = HELI_TIME
 	var c3 := Vector3(fight.centre.x, fight._ground(fight.centre.x, fight.centre.y), fight.centre.y)
 	h.home = c3
-	h.station_alt = 140.0
+	# Two or three called up together all came in down the same line, from
+	# the same point, to the same height on the same circle, and flew into
+	# each other. Each now comes in on a bearing of its own, works a step
+	# higher than the last, and takes its own place round the orbit.
+	var up: Array = streak_helis()
+	back = spread_in(c3, back, up)
+	var slot: int = up.size()
+	h.station_alt = 140.0 + HELI_STACK * float(slot % 3)
+	h.stack = HELI_STACK * float(slot % 3)
+	h.lane = back
 	fight.world.add_child(h)
+	if not up.is_empty():
+		h.set("_phase", float((up[0] as AIHeli).get("_phase")) + TAU * float(slot % 3) / 3.0 + 0.4 * floorf(slot / 3.0))
 	# In from behind him, from far enough out to be seen and heard coming. Put
 	# down six hundred metres off it was simply there; it now flies in at a
 	# transit speed and its time on station starts when it arrives, so the trip
@@ -515,6 +526,52 @@ func spawn_streak_heli(team: int, back: Vector3) -> AIHeli:
 	h.linear_velocity = -back * 50.0
 	h.inbound = true
 	return h
+
+## Height between one called helicopter's working station and the next.
+const HELI_STACK := 45.0
+## How far apart, as a bearing from the town, two run in.
+const LANE_GAP := 0.5
+
+## The attack helicopters called up over this fight and still flying, either
+## side's, and the chopper gunner if one is up.
+func streak_helis() -> Array:
+	var out: Array = []
+	for n in fight.get_tree().get_nodes_in_group("bandits"):
+		if n is AIHeli and is_instance_valid(n) and not (n as Node).is_queued_for_deletion() \
+				and (n as AIHeli).arena == fight and (n as AIHeli).alive:
+			out.append(n)
+	return out
+
+## `back` (the way out from `centre` it is to come in from), turned off until
+## the line in is clear of everything else already called up over the fight
+## (`others`): the first of the bearings either side of it, by turns further
+## out, with nothing on it or near it; the most open one if every one has.
+static func spread_in(centre: Vector3, back: Vector3, others: Array) -> Vector3:
+	var bearings: Array = []
+	for o in others:
+		if not is_instance_valid(o):
+			continue
+		var r: Vector3 = (o as Node3D).global_position - centre
+		r.y = 0.0
+		if r.length() > 60.0:
+			bearings.append(atan2(r.x, r.z))
+	if bearings.is_empty():
+		return back
+	var b0: float = atan2(back.x, back.z)
+	var best: Vector3 = back
+	var best_gap := -1.0
+	for i in 9:
+		var turn: float = LANE_GAP * ceilf(i / 2.0) * (1.0 if i % 2 == 1 else -1.0)
+		var b: float = b0 + turn
+		var gap := PI
+		for ob in bearings:
+			gap = minf(gap, absf(wrapf(b - float(ob), -PI, PI)))
+		if gap >= LANE_GAP * 0.9:
+			return Vector3(sin(b), 0.0, cos(b))
+		if gap > best_gap:
+			best_gap = gap
+			best = Vector3(sin(b), 0.0, cos(b))
+	return best
 
 func _share_streak(which: String) -> void:
 	if not PICTURED.has(which) or Sim.net == null or not Sim.net.active:

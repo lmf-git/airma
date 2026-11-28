@@ -514,6 +514,32 @@ static func play_ui(world: Node, id: String, db := 0.0, pitch := 1.0) -> void:
 	world.add_child(p)
 	p.play()
 
+## How much slower the world is heard: the clock's slow motion (`SlowMotion`),
+## as far down as sound still means anything. Everything on the Effects and
+## Engines buses plays at its own pitch times this -- slower and deeper, the
+## way slowed tape is -- and nothing on Interface does: a lock tone or the
+## tick of a hit is there to tell you something, not part of the scene.
+static var slow := 1.0
+const SLOWED := &"slowed_sound"
+
+## A player the world's slow motion reaches, at `base` pitch at full speed.
+## Kept in a group so the ones already sounding are slowed with the clock, not
+## only the ones started after it changed.
+static func slowed(p: Node, base := 1.0) -> void:
+	p.set_meta(&"pitch_base", base)
+	p.add_to_group(SLOWED)
+	p.set("pitch_scale", base * slow)
+
+## The clock changed: every slowed player follows it.
+static func set_slow(f: float, tree: SceneTree) -> void:
+	if is_equal_approx(f, slow):
+		return
+	slow = f
+	if tree == null:
+		return
+	for p in tree.get_nodes_in_group(SLOWED):
+		p.set("pitch_scale", float(p.get_meta(&"pitch_base", 1.0)) * f)
+
 ## One-shot at a world position. Falls back to a 2D player when no scene is set.
 ## A harness's ear on every positional sound: (id, where). Unset in play.
 static var listen: Callable = Callable()
@@ -526,7 +552,7 @@ static func play_at(world: Node, id: String, pos: Vector3, db := 0.0, pitch := 1
 	var p := AudioStreamPlayer3D.new()
 	p.stream = get_clip(id)
 	p.volume_db = db
-	p.pitch_scale = pitch
+	slowed(p, pitch)
 	p.max_distance = dist
 	p.unit_size = 26.0
 	p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE

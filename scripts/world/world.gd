@@ -28,6 +28,7 @@ var cmdline := CommandLine.new(self)
 var crew := Crew.new(self)
 var session := MatchSession.new(self)
 var sweep := MatchSweep.new(self)
+var slowmo := SlowMotion.new(self)
 
 var terrain: Terrain
 var base: Airbase
@@ -824,6 +825,7 @@ func _tick_world(delta: float) -> void:
 	# made and almost nothing in here exists yet.
 	if booting:
 		return
+	slowmo.tick(delta)
 	if cine_cam != null and cine_cam.current:
 		_cine_t += delta
 		_fly_past(_cine_t)

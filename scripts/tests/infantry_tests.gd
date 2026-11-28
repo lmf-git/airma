@@ -32,6 +32,15 @@ func parse_arg(a: String) -> bool:
 		_wreck_test = true
 	elif a == "--mortartest":
 		_mortar_test = true
+	elif a == "--resttest":
+		_rest_test = true
+	elif a == "--slowtest":
+		_slow_test = true
+	elif a.begins_with("--restshot="):
+		# windowed: also photograph him from the side at each box, into DIR
+		_rest_test = true
+		_rest_shot = a.substr(11)
+		world.street_fight.skip_deploy = true
 	elif a.begins_with("--stalltest="):
 		_stall_id = a.substr(12)
 		world.street_fight.skip_deploy = true
@@ -1305,6 +1314,167 @@ func _run_wreck_test() -> void:
 	world.get_tree().quit()
 #endregion
 
+
+#region --slowtest
+## Slow motion: the key's switch takes the clock to a quarter and back, a
+## ridden round slows it further, and a shared match turns it off.
+## --preset=cqb:foot --slowtest
+var _slow_test := false
+
+func tick_slow_test() -> void:
+	if not _slow_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_slow_test = false
+	_run_slow_test()
+
+func _settle(secs: float) -> void:
+	var until: int = Time.get_ticks_msec() + int(secs * 1000.0)
+	while Time.get_ticks_msec() < until:
+		await world.get_tree().process_frame
+
+func _run_slow_test() -> void:
+	var bad: Array = []
+	await _settle(1.0)
+	var sm: SlowMotion = world.slowmo
+	print("[slow] start x%.3f" % Engine.time_scale)
+	# a long sound already playing when it slows, and a tone that must not
+	Sfx.play_at(world, "roar", world.walker.global_position, -30.0, 0.9)
+	var held: AudioStreamPlayer3D = null
+	for n in world.get_tree().get_nodes_in_group(Sfx.SLOWED):
+		if n is AudioStreamPlayer3D:
+			held = n
+	Sfx.play_ui(world, "pip", -40.0)
+	sm.toggle()
+	await _settle(1.5)
+	print("[slow] on: x%.3f, sound x%.2f" % [Engine.time_scale, Sfx.slow])
+	if absf(Engine.time_scale - SlowMotion.SLOW) > 0.01:
+		bad.append("on, the clock is x%.3f not x%s" % [Engine.time_scale, str(SlowMotion.SLOW)])
+	if absf(Sfx.slow - SlowMotion.SOUND_MIN) > 0.01:
+		bad.append("on, sound x%.2f not x%s" % [Sfx.slow, str(SlowMotion.SOUND_MIN)])
+	if is_instance_valid(held):
+		print("[slow] a sound already playing: pitch %.2f (was 0.90)" % held.pitch_scale)
+		if absf(held.pitch_scale - 0.9 * SlowMotion.SOUND_MIN) > 0.01:
+			bad.append("a sound already playing was not slowed (pitch %.2f)" % held.pitch_scale)
+	for n in world.get_children():
+		if n is AudioStreamPlayer and (n as AudioStreamPlayer).bus == &"Interface" \
+				and absf((n as AudioStreamPlayer).pitch_scale - 1.0) > 0.001:
+			bad.append("an interface sound was slowed")
+	# a rifle round in flight, ridden
+	var rb := RigidBody3D.new()
+	rb.gravity_scale = 0.0
+	world.add_child(rb)
+	rb.global_position = world.walker.global_position + Vector3(0, 30, 0)
+	rb.linear_velocity = Vector3(900.0, 0.0, 0.0)
+	world.cam.weapon_cam = rb
+	await _settle(1.5)
+	var want: float = SlowMotion.RIDE_SPEED / 900.0
+	print("[slow] riding a round at 900 m/s: x%.3f (want x%.3f)" % [Engine.time_scale, want])
+	if absf(Engine.time_scale - want) > 0.01:
+		bad.append("riding, x%.3f not x%.3f" % [Engine.time_scale, want])
+	world.cam.weapon_cam = null
+	rb.queue_free()
+	await _settle(3.0)
+	print("[slow] ride over: x%.3f" % Engine.time_scale)
+	if absf(Engine.time_scale - SlowMotion.SLOW) > 0.01:
+		bad.append("after the ride, x%.3f" % Engine.time_scale)
+	sm.toggle()
+	await _settle(1.5)
+	print("[slow] off: x%.3f, sound x%.2f" % [Engine.time_scale, Sfx.slow])
+	if absf(Engine.time_scale - 1.0) > 0.01:
+		bad.append("off, x%.3f" % Engine.time_scale)
+	if absf(Sfx.slow - 1.0) > 0.01:
+		bad.append("off, sound x%.2f" % Sfx.slow)
+	# a shared match: refused, and switched off if it was on
+	sm.toggle()
+	await _settle(0.5)
+	if world.net != null:
+		var was: bool = world.net.active
+		world.net.active = true
+		await _settle(1.5)
+		print("[slow] shared match: x%.3f, on %s" % [Engine.time_scale, str(sm.on)])
+		if sm.on or absf(Engine.time_scale - 1.0) > 0.01:
+			bad.append("a shared match left it slowed")
+		sm.toggle()
+		if sm.on:
+			bad.append("switched on in a shared match")
+		world.net.active = was
+	else:
+		print("[slow] (no NetLink here: shared-match check skipped)")
+		sm.reset()
+	print("[slow] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --resttest
+## Kneeling on the sights behind a box of each height in turn: how far he came
+## up or down for it, where the fore-end ended up against its top, whether he
+## counts as rested, and whether the muzzle was lifted off it. --preset=cqb:foot --resttest
+var _rest_test := false
+var _rest_shot := ""
+
+func tick_rest_test() -> void:
+	if not _rest_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_rest_test = false
+	_run_rest_test()
+
+func _run_rest_test() -> void:
+	var w: Walker = world.walker
+	for i in 20:
+		await world.get_tree().physics_frame
+	world.street_fight._on_cqb_deploy("foot")
+	if is_instance_valid(world.deploy_ui):
+		world.deploy_ui.visible = false
+	for i in 30:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	var foot: Vector3 = w.global_position
+	var fwd := Vector3(-sin(w.yaw), 0.0, -cos(w.yaw))
+	for h in [0.80, 0.98, 1.05, 1.15, 1.30, 1.45, 1.60, 1.75]:
+		var c: Vector3 = foot + fwd * 0.75
+		var id: int = Obstacles.add_box(Vector3(c.x, foot.y, c.z), 0.6, h, 0.25, w.yaw)
+		w.stance = 1
+		w.hold_ads = true
+		w.pitch = 0.0
+		for k in Engine.physics_ticks_per_second * 3:
+			w.global_position = foot
+			w.vel = Vector3.ZERO
+			await world.get_tree().physics_frame
+		if _rest_shot != "":
+			# from his left, square on to the box, at his height
+			var side := Vector3(-fwd.z, 0.0, fwd.x)
+			var cam3 := Camera3D.new()
+			world.add_child(cam3)
+			var mid: Vector3 = foot + fwd * 0.35 + Vector3(0.0, 0.9, 0.0)
+			cam3.global_position = mid - side * 2.6
+			cam3.look_at(mid, Vector3.UP)
+			cam3.current = true
+			for k in 4:
+				await RenderingServer.frame_post_draw
+			DirAccess.make_dir_recursive_absolute(_rest_shot)
+			world.get_viewport().get_texture().get_image().save_png(
+				"%s/rest_%03d.png" % [_rest_shot, int(h * 100.0)])
+			cam3.queue_free()
+		var eye: Vector3 = w.body.eye_pos()
+		var fore: float = eye.y - 0.16 - (foot.y + h)
+		var bore: float = eye.y - float(w.gun_spec().get("sight", 0.08)) - (foot.y + h)
+		print("[rest] box %.2f m: came %+.2f m, eye %.2f over floor, fore-end %+.2f / bore %+.2f over its top, rested %s, muzzle lifted %s" % [
+			h, w._rest_h, eye.y - foot.y, fore, bore, str(w.mounted), str(w._block > 0.5)])
+		var reachable: bool = h + Walker.REST_OVER - Walker.CROUCH_EYE <= Walker.REST_UP + 0.001 \
+			and h + Walker.REST_OVER - Walker.CROUCH_EYE >= -Walker.REST_DOWN
+		if reachable and absf(fore - 0.01) > 0.04:
+			bad.append("box %.2f: fore-end %+.2f off its top" % [h, fore])
+		if reachable and not w.mounted:
+			bad.append("box %.2f: not rested" % h)
+		if bore < 0.0 and w._block < 0.5:
+			bad.append("box %.2f: the bore is behind it and the muzzle was not lifted" % h)
+		Obstacles.remove(id)
+		w.hold_ads = false
+		for k in Engine.physics_ticks_per_second:
+			await world.get_tree().physics_frame
+	print("[rest] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
 
 #region --mortartest
 ## The mortar worked as it is meant to be: set up on the ground, laid on a

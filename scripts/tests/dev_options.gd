@@ -105,7 +105,7 @@ func parse_arg(a: String) -> bool:
 		CqbMatch.plain = true
 	elif a.begins_with("--cqbview="):
 		# with --preset=cqb --shot=: fp, ads, adsup, adsdown, ads_<kit id>, look,
-		# tp, tpads, reload, dmr, pistol, run
+		# tp, tpads, reload, dmr, pistol, run, hipup (0.9 rad up off the sights), hipup2 (1.3)
 		world.street_fight._cqb_view = a.substr(10)
 	elif a.begins_with("--gtest="):
 		world.veil.debug_strain = float(a.substr(8))
@@ -597,7 +597,7 @@ func tick_cqb_view() -> void:
 			want_kit = Firearm.index_of(cv.substr(4))
 		if world.walker.kit_idx != want_kit:
 			if cv != "fp" and cv != "tp" and cv != "ads" and cv != "tpads" and cv != "reload" \
-					and cv != "adsup" and cv != "adsdown":
+					and cv != "adsup" and cv != "adsdown" and not cv.ends_with("hipup") and cv != "hipup2":
 				world.walker.slots[world.walker.slot] = want_kit
 				world.walker.rearm()
 			world.walker._take_up(want_kit, false)
@@ -608,8 +608,10 @@ func tick_cqb_view() -> void:
 			world.walker.reloading = world.walker._reload_span * 0.55
 		if cv == "look" or cv == "adsdown":
 			world.walker.pitch = -0.9
-		if cv == "adsup":
+		if cv == "adsup" or cv == "hipup" or cv == "tphipup":
 			world.walker.pitch = 0.9
+		if cv == "hipup2":
+			world.walker.pitch = 1.3
 		if cv.ends_with("chute") and not world.walker.chute:
 			world.walker.global_position += Vector3(0, 150.0, 0)
 			world.walker.on_floor = false

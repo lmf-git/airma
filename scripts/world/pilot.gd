@@ -629,6 +629,9 @@ var _mag: Node3D = null
 ## Planar velocity in the body's own frame: x to his right, y forward.
 var in_move := Vector2.ZERO
 var in_crouch := false
+## Crouched and resting the weapon on something: metres the kneeling body has
+## come up (or down) to lay it on top. See `Walker._rest_up`.
+var in_rest := 0.0
 ## Flat on his front.
 var in_prone := false
 ## How far down he actually is, 0 up to 1 flat. `in_prone` is what he has
@@ -699,6 +702,21 @@ func _chest_follow(look: float) -> float:
 		return lerpf(0.30, 0.62, clampf(look / 1.0, 0.0, 1.0))
 	return lerpf(0.30, 0.60, clampf(-look / 1.2, 0.0, 1.0))
 
+## Leaning back to look up pivots the chest at the waist, and that swung the
+## shoulders a fifth of a metre back behind an eye that stays where it is:
+## the weapon, pulled in to arms that short, came back into the lens. The
+## hips go forward under him by this much instead -- an arched back, the feet
+## where they were -- and the shoulders come with them, under the eye and a
+## little ahead of where they stand, as they are on a man aiming high. Only
+## looking up: looking down the bend at the waist is what keeps the butt out
+## of his back.
+const SHOULDER_UP := 0.44
+const ARCH_FWD := 0.15
+func _shoulders_back(look: float) -> float:
+	if look <= 0.0:
+		return 0.0
+	return SHOULDER_UP * sin(look * _chest_follow(look)) + ARCH_FWD * clampf(look, 0.0, 1.4)
+
 ## The chest the weapon is kept clear of, smoothed: see `_place_weapon`.
 var _chest_s := Transform3D()
 ## How far the support hand has come back along the fore-end to reach it.
@@ -714,6 +732,8 @@ const BUTT_ADS := 0.01
 ## bottom of the view and the shoulders came up round the camera. A man
 ## looking down his sights has his head forward of his chest.
 const EYE_FWD := -0.19
+## How far back the eye goes, looking straight up: see `_eye_target`.
+const EYE_TIP_BACK := 0.09
 ## ...and further at a run, where the whole of him leans into it.
 const EYE_RUN := 0.12
 var _sh_r := Vector3.INF
@@ -801,11 +821,15 @@ func _eye_target() -> Vector3:
 	if in_action == "slide":
 		e = Vector3(0.0, 0.80, -0.05)
 	elif in_crouch:
-		e = Vector3(0.0, 1.34, EYE_FWD - 0.06)
+		e = Vector3(0.0, 1.34 + in_rest, EYE_FWD - 0.06)
 	else:
 		# (not on the sights: the eye is where the weapon is placed from)
 		e.z -= EYE_RUN * clampf((in_move.length() - 3.0) / 4.0, 0.0, 1.0) \
 			* (1.0 - clampf(in_ads, 0.0, 1.0))
+	# Looking steeply up the head tips back on the neck and the eye goes
+	# back with it, over the shoulders: held where it was, the weapon pulled
+	# in to his arms ended a few centimetres from it.
+	e.z += EYE_TIP_BACK * smoothstep(0.6, 1.35, in_pitch) * (1.0 - prone_amount())
 	# the eye goes down with the body, not ahead of it
 	e = e.lerp(Vector3(0.0, 0.46, -0.10), prone_amount())
 	e.x += in_lean * 0.26
@@ -1022,7 +1046,7 @@ func animate(delta: float) -> void:
 	else:
 		hips.transform.basis = Basis(Vector3.UP, _hips_yaw) \
 			* Basis(Vector3.BACK, -in_lean * 0.22) * hips.transform.basis
-		hips.position = Vector3(in_lean * 0.13, HIP_Y, 0.0)
+		hips.position = Vector3(in_lean * 0.13, HIP_Y, -_shoulders_back(look))
 		torso.transform.basis = Basis(Vector3.UP, -_hips_yaw + blade) \
 			* Basis(Vector3.RIGHT, look * _chest_follow(look)) * torso.transform.basis
 		head.transform.basis = Basis(Vector3.UP, -blade) * Basis(Vector3.RIGHT, look * 0.42)
@@ -1202,7 +1226,9 @@ func _plant_feet(delta: float) -> void:
 	_g_r = lerpf(_g_r, g_r, _k(delta, 16.0))
 	# the pelvis comes down for the lower foot, never up for the higher one
 	_pelvis = lerpf(_pelvis, lift + minf(minf(_g_l, _g_r), 0.0), _k(delta, 14.0))
-	hips.position.y = HIP_Y + _pelvis
+	# kneeling up, or down, to rest the weapon: the legs take it, the feet
+	# stay where they are
+	hips.position.y = HIP_Y + _pelvis + (in_rest if in_crouch else 0.0)
 	var to_hips := hips.transform.affine_inverse()
 	var swing_l: float = a_l.y + lift
 	var swing_r: float = a_r.y + lift

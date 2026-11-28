@@ -1171,6 +1171,44 @@ func _take(item: Node3D) -> void:
 	item.queue_free()
 
 # -------------------------------------------------------------------- weapons
+## Crouched on the sights behind something to rest the weapon on, how far he
+## has come up off his heels (or sunk down) to put the fore-end on it: metres
+## on the eye, smoothed.
+var _rest_h := 0.0
+## How far a kneeling man comes up for a rest, and gets down for one.
+const REST_UP := 0.30
+const REST_DOWN := 0.20
+## The eye over the top of what it is rested on, with the fore-end lying on it.
+const REST_OVER := 0.17
+## The crouched eye, in the body's frame: `Pilot._eye_target`.
+const CROUCH_EYE := 1.34
+
+## Behind a sill, a wall top or a sandbag that is not quite where his kneeling
+## eye puts the weapon, he kneels up or sinks down to lay it on top. Too high
+## to get over at all, he comes as far up as he can, and the bore check in
+## `_animate` lifts the muzzle off it: he cannot fire through it.
+func _rest_up(delta: float, g: Dictionary, moving: bool) -> void:
+	var want := 0.0
+	var aiming: bool = (Sim.held(&"ads") or hold_ads or ads_latched) and reloading <= 0.0
+	if crouching and on_floor and not prone and not moving and frame == null and not dead \
+			and aiming and not g.get("hand", false) and absf(pitch) < 0.5:
+		var fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
+		var eye_y: float = global_position.y + CROUCH_EYE
+		var top := -INF
+		for r in [0.40, 0.55, 0.70]:
+			var at: Vector3 = global_position + fwd * float(r)
+			var t: float = Obstacles.top_at(at.x, at.z)
+			# what he could lay it on: off the floor and not over his head
+			if t > global_position.y + 0.25 and t < eye_y + 0.55:
+				top = maxf(top, t)
+		# lower than he can sink to it is just in front of him, not under the
+		# weapon; higher than he can kneel up to, he comes up as far as he can
+		var need: float = top + REST_OVER - eye_y if top > -INF else -INF
+		if need >= -REST_DOWN:
+			want = minf(need, REST_UP)
+	_rest_h = move_toward(_rest_h, want, delta * 0.9)
+	body.in_rest = _rest_h
+
 func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	var g: Dictionary = gun_spec()
 	var moving := flat.length() > 0.4
@@ -1178,11 +1216,20 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	# sprinting -- both of which take the weapon off the shoulder.
 	# A muzzle that would be inside a wall is not pointed at it: the weapon
 	# comes up out of the way, and cannot be fired until there is room.
+	_rest_up(delta, g, moving)
 	var jam := false
 	if frame == null and not dead and not g.get("hand", false):
 		var e0: Vector3 = body.eye_pos()
 		var ld: Vector3 = Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch) * Vector3.FORWARD
-		jam = Obstacles.segment(e0, e0 + ld * (float(g["len"]) + 0.35)) < 1.0
+		var reach: float = float(g["len"]) + 0.35
+		jam = Obstacles.segment(e0, e0 + ld * reach) < 1.0
+		# and the bore, which is under the sights: an eye just over a wall
+		# top with the barrel still behind it saw a clear line and fired
+		# through the wall. Lying down the round is lifted onto the line of
+		# sight instead (`WalkerArms`), as off a bipod.
+		if not jam and not prone:
+			var b0: Vector3 = e0 + Vector3(0.0, -float(g.get("sight", 0.08)), 0.0)
+			jam = Obstacles.segment(b0, b0 + ld * reach) < 1.0
 	_block = move_toward(_block, 1.0 if jam else 0.0, delta * 6.0)
 	body.in_block = _block
 	if Sim.tapped(&"ads") and Sim.held(&"freelook"):
@@ -1256,7 +1303,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	body.animate(delta)
 	_rig_lines()
 	# the view goes down with the body: see `Pilot._prone_s`
-	_eye = lerpf(_eye, lerpf(EYE_CROUCH + 0.25 if crouching else EYE, 0.55,
+	_eye = lerpf(_eye, lerpf(EYE_CROUCH + 0.25 + _rest_h if crouching else EYE, 0.55,
 		body.prone_amount()), clampf(delta * 9.0, 0, 1))
 	# your own boots on the road
 	if body.steps != _steps_seen:

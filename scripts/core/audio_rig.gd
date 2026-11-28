@@ -17,6 +17,11 @@ var _buffet: AudioStreamPlayer
 var _was_ground := true
 var _gear_state := 1.0
 var _bay_state := 0.0
+## The rotor's and the engine's pitch at full speed, eased toward what the
+## power asks for: what is written out is these times `Sfx.slow`, and easing
+## the written value instead would chase its own slow motion down.
+var _rotor_p := 1.0
+var _engine_p := 1.0
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_PAUSABLE
@@ -56,10 +61,10 @@ func _process(delta: float) -> void:
 		# rotor RPM barely changes; collective changes how hard it is working
 		if not _rotor.playing:
 			_rotor.play()
-		_rotor.pitch_scale = lerpf(_rotor.pitch_scale, 0.82 + power * 0.26,
-			clampf(delta * 2.0, 0, 1))
+		_rotor_p = lerpf(_rotor_p, 0.82 + power * 0.26, clampf(delta * 2.0, 0, 1))
+		_rotor.pitch_scale = _rotor_p * Sfx.slow
 		_rotor.volume_db = _db((0.30 + power * 0.55) * muffle)
-		_engine.pitch_scale = 1.35
+		_engine.pitch_scale = 1.35 * Sfx.slow
 		_engine.volume_db = _db((0.05 + power * 0.14) * muffle)
 		_roar.volume_db = _db(0.0)
 		if _roar.playing:
@@ -67,10 +72,10 @@ func _process(delta: float) -> void:
 	else:
 		if _rotor.playing:
 			_rotor.stop()
-		_engine.pitch_scale = lerpf(_engine.pitch_scale, 0.70 + power * 0.62,
-			clampf(delta * 3.0, 0, 1))
+		_engine_p = lerpf(_engine_p, 0.70 + power * 0.62, clampf(delta * 3.0, 0, 1))
+		_engine.pitch_scale = _engine_p * Sfx.slow
 		_engine.volume_db = _db((0.16 + power * 0.55) * muffle)
-		_roar.pitch_scale = 0.85 + power * 0.35
+		_roar.pitch_scale = (0.85 + power * 0.35) * Sfx.slow
 		_roar.volume_db = _db((0.05 + ab * 0.75) * muffle)
 		if ab > 0.02 and not _roar.playing:
 			_roar.play()
@@ -79,14 +84,14 @@ func _process(delta: float) -> void:
 	# gear, bay or airbrake hanging out
 	var q: float = clampf(speed / 340.0, 0.0, 1.6)
 	var dirty: float = 1.0 + 0.5 * aircraft.gear_anim + 0.6 * aircraft.air_anim + 0.4 * aircraft.canopy_anim
-	_wind.pitch_scale = 0.75 + q * 0.6
+	_wind.pitch_scale = (0.75 + q * 0.6) * Sfx.slow
 	_wind.volume_db = _db(q * q * 0.55 * dirty * (0.75 if cockpit else 1.0))
 	if not _wind.playing:
 		_wind.play()
 
 	var rolling: float = 1.0 if (aircraft.on_ground and alive) else 0.0
 	_tyres.volume_db = _db(rolling * clampf(speed / 70.0, 0.0, 1.0) * 0.55)
-	_tyres.pitch_scale = 0.7 + clampf(speed / 90.0, 0.0, 1.2)
+	_tyres.pitch_scale = (0.7 + clampf(speed / 90.0, 0.0, 1.2)) * Sfx.slow
 	if rolling > 0.0 and not _tyres.playing:
 		_tyres.play()
 

@@ -84,6 +84,9 @@ func cqb_gunship(centre: Vector3, kind := "ac130") -> bool:
 			off.y = 0.0
 			if off.length() > 20.0:
 				back = off.normalized()
+		# not down the line an attack helicopter is already coming in on
+		if world.cqb != null and world.cqb.streaks != null:
+			back = Killstreaks.spread_in(centre, back, world.cqb.streaks.streak_helis())
 		var at: Vector3 = centre + back * CHOPPER_IN
 		at.y = Sim.height_at(at.x, at.z) + float(j.spec.get("orbit_agl", 230.0))
 		j.global_transform = Transform3D(Basis.looking_at(-back, Vector3.UP), at)

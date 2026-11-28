@@ -1917,6 +1917,7 @@ func fire_gun(world: Node) -> bool:
 		_gun_audio.unit_size = 26.0
 		_gun_audio.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
 		_gun_audio.bus = &"Effects"
+		Sfx.slowed(_gun_audio)
 		add_child(_gun_audio)
 		_gun_audio.position = gun_muzzle()
 	if not _gun_audio.playing:

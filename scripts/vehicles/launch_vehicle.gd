@@ -1212,7 +1212,7 @@ func _dress(burning: bool, h: float) -> void:
 	if burning:
 		_snd.position = tail
 		_snd.volume_db = lerpf(-6.0, 14.0, throttle) - clampf(h / 9000.0, 0.0, 22.0)
-		_snd.pitch_scale = 0.55 if stage == 0 else 0.8
+		_snd.pitch_scale = (0.55 if stage == 0 else 0.8) * Sfx.slow
 		if not _snd.playing:
 			_snd.play()
 	elif _snd.playing:

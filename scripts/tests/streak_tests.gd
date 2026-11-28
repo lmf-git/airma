@@ -16,6 +16,9 @@ func parse_arg(a: String) -> bool:
 		_streak_test = true
 	elif a == "--helistreak":
 		_heli_streak = true
+	elif a == "--helipair":
+		_heli_streak = true
+		_hs_many = 3
 	else:
 		return false
 	return true
@@ -545,25 +548,38 @@ func _run_drop_test() -> void:
 ## The ATTACK HELICOPTER streak over a ground fight: once a second, how far it
 ## is from the middle of the town, how far its nose is off whatever it is
 ## after, what that is, and what it has fired. --preset=ground:foot --helistreak
+## `--helipair` calls three at once and logs how close any two come.
 var _heli_streak := false
 var _hs_heli: AIHeli = null
 var _hs_t := 0.0
 var _hs_fired := {}
+## `--helipair`: this many called at once, facing the same way, and how close
+## any two of them come is logged instead.
+var _hs_many := 1
+var _hs_all: Array = []
+var _hs_closest := INF
 
 func tick_heli_streak(delta: float) -> void:
 	if not _heli_streak or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
 		return
 	var cq: CqbMatch = world.cqb
-	if _hs_heli == null:
+	if _hs_heli == null and _hs_all.is_empty():
 		cq.set_away(false)
-		cq.streaks.bank["heli"] = 1
-		if not cq.streaks.call_in("heli"):
-			print("[helistreak] could not call it")
-			world.get_tree().quit()
-			return
+		cq.streaks.bank["heli"] = _hs_many
+		for i in _hs_many:
+			if not cq.streaks.call_in("heli"):
+				print("[helistreak] could not call it")
+				world.get_tree().quit()
+				return
 		for n in world.get_children():
 			if n is AIHeli and n.team == 0:
 				_hs_heli = n
+				_hs_all.append(n)
+		if _hs_many > 1:
+			for hh in _hs_all:
+				var r: Vector3 = (hh as Node3D).global_position - Vector3(cq.centre.x, 0.0, cq.centre.y)
+				print("[helipair] in from bearing %4.0f deg  station agl %3.0f" % [
+					rad_to_deg(atan2(r.x, r.z)), (hh as AIHeli).station_alt])
 		if _hs_heli == null:
 			print("[helistreak] no helicopter appeared")
 			world.get_tree().quit()
@@ -573,6 +589,30 @@ func tick_heli_streak(delta: float) -> void:
 			_hs_fired[k] = int(_hs_fired.get(k, 0)) + 1)
 		return
 	_hs_t += delta
+	if _hs_many > 1:
+		var near := INF
+		for i in _hs_all.size():
+			for k in range(i + 1, _hs_all.size()):
+				if is_instance_valid(_hs_all[i]) and is_instance_valid(_hs_all[k]):
+					near = minf(near, (_hs_all[i] as Node3D).global_position.distance_to(
+						(_hs_all[k] as Node3D).global_position))
+		_hs_closest = minf(_hs_closest, near)
+		if fmod(_hs_t, 1.0) < delta:
+			var each := ""
+			for hh in _hs_all:
+				if is_instance_valid(hh):
+					var a := hh as AIHeli
+					each += "  [r %4.0f agl %3.0f st %d hp %.0f]" % [
+						Vector2(a.global_position.x - cq.centre.x, a.global_position.z - cq.centre.y).length(),
+						a.global_position.y - Sim.height_at(a.global_position.x, a.global_position.z),
+						a.state, float(a.health)]
+				else:
+					each += "  [gone]"
+			print("[helipair] t=%2.0f closest now %4.0fm  so far %4.0fm%s" % [_hs_t, near, _hs_closest, each])
+		if _hs_t > 60.0:
+			print("[helipair] RESULT closest approach %.0fm" % _hs_closest)
+			world.get_tree().quit()
+		return
 	if fmod(_hs_t, 1.0) < delta and is_instance_valid(_hs_heli):
 		var h := _hs_heli
 		var c := Vector3(cq.centre.x, h.global_position.y, cq.centre.y)

@@ -24,6 +24,17 @@ const ON_STATION := 500.0
 ## How low it runs in.
 const NAP_AGL := 45.0
 var _leaving := false
+## Metres above the others called up with it that this one works at, so two
+## onto the same man are not at the same height over him.
+var stack := 0.0
+## The way out from the town it came in from: with others called up too, it
+## works a target from this side of it, so they are not all onto the same
+## spot over the same man.
+var lane := Vector3.ZERO
+## How near another called up over the same fight it lets one come.
+const SEP_R := 220.0
+var _mates: Array = []
+var _mates_t := 0.0
 var _burst_t := 0.0
 
 func _ready() -> void:
@@ -118,13 +129,16 @@ func _pilot(delta: float) -> void:
 			if foe:
 				goal = foe.global_position
 				want_alt = maxf(Sim.height_at(goal.x, goal.z) + (90.0 if foe is Soldier else 160.0),
-					foe.global_position.y - 120.0)
+					foe.global_position.y - 120.0) + stack
 				var d := global_position.distance_to(foe.global_position)
 				# a man is worked from closer in than a vehicle, with the chin gun
 				var stand: float = 700.0 if foe is Soldier else 1600.0
 				if arena != null:
 					# over the town, close enough for the gun and the rockets
 					stand = 320.0 if foe is Soldier else 900.0
+				if d >= stand and lane != Vector3.ZERO and not _mates.is_empty():
+					# in to its own side of him, and the nose onto him once there
+					goal = foe.global_position + lane * stand * 0.8
 				want_speed = 0.0 if d < stand else 48.0
 				_shoot(foe, delta)
 		BREAK:
@@ -138,6 +152,33 @@ func _pilot(delta: float) -> void:
 				state = ENGAGE
 		_:
 			want_speed = 22.0
+
+	# Off the others called up with it: two onto the same man met over him.
+	# The one stacked higher goes up and the other down, and each steers off.
+	if arena != null:
+		_mates_t -= delta
+		if _mates_t <= 0.0:
+			_mates_t = 0.5
+			_mates.clear()
+			for n in get_tree().get_nodes_in_group("bandits"):
+				if n != self and n is AIHeli and is_instance_valid(n) and (n as AIHeli).arena == arena \
+						and (n as AIHeli).alive:
+					_mates.append(n)
+		for m in _mates:
+			if not is_instance_valid(m):
+				continue
+			var mh := m as AIHeli
+			var off: Vector3 = global_position - mh.global_position
+			var dist: float = off.length()
+			if dist >= SEP_R or dist < 0.01:
+				continue
+			var push: float = (SEP_R - dist) / SEP_R
+			var flat := Vector3(off.x, 0.0, off.z)
+			if flat.length() > 1.0:
+				goal += flat.normalized() * push * 400.0
+			var above: bool = stack > mh.stack or (stack == mh.stack and get_instance_id() > mh.get_instance_id())
+			want_alt += (1.0 if above else -0.5) * push * 60.0
+			want_speed = maxf(want_speed, 25.0)
 
 	# never fly into the hill in front -- nor the tower block: over a city
 	# the working orbit and the run onto a man are flown lower than its roofs,

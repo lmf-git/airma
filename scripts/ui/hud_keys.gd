@@ -189,6 +189,7 @@ func _general_keys() -> Array:
 		["F2", "this card"],
 		["F3", "admin"],
 		["F4", "satellite view: the planet from orbit"],
+		[Sim.keys.label(&"time_slow"), "slow motion, single player — with Y the weapon camera rides in it"],
 		["/", "chat"],
 		["ESC", "back out: map, satellite view, then menu"],
 	]
