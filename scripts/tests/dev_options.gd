@@ -95,6 +95,8 @@ func parse_arg(a: String) -> bool:
 		var av := a.substr(5).split(",")
 		if av.size() == 3:
 			world.start_at = Vector3(float(av[0]), float(av[1]), float(av[2]))
+	elif a == "--flametest":
+		_fl_test = true
 	elif a.begins_with("--smallarms"):
 		# --smallarms or --smallarms=KIT: magazines of KIT into a parked aircraft
 		_sa_kit = a.substr(12) if a.begins_with("--smallarms=") else "carbine"
@@ -1325,7 +1327,43 @@ func _small_arms_barrel() -> void:
 			"ok" if gone_n >= 1 else "FAILED"])
 		world.get_tree().quit()
 
+## --flametest (preset cqb:foot): the man on foot takes up the flamethrower
+## and holds the trigger through the real input path; where the stream
+## points against where he is looking.
+var _fl_test := false
+var _fl_t := 0.0
+func _flame_test(delta: float) -> void:
+	if not _fl_test or not is_instance_valid(world.walker) or not world.running:
+		return
+	var w: Walker = world.walker
+	_fl_t += delta
+	if _fl_t < 3.0:
+		return
+	if _fl_t < 3.1:
+		w._take_up(Firearm.index_of("flamer"), false)
+		w.ammo = 120
+		w.pitch = 0.0
+		return
+	if _fl_t < 5.0:
+		Input.action_press(&"foot_fire")
+		return
+	Input.action_release(&"foot_fire")
+	_fl_test = false
+	var sv: Variant = Flame._streams.get(w.get_instance_id())
+	if not is_instance_valid(sv):
+		print("[flame] RESULT: FAILED -- no stream")
+	else:
+		var fwd: Vector3 = -(sv as Node3D).global_transform.basis.z
+		var look: Vector3 = -w.cam.global_transform.basis.z if is_instance_valid(w.cam) \
+			else Vector3(-sin(w.yaw), 0.0, -cos(w.yaw))
+		var off: float = rad_to_deg(fwd.angle_to(look))
+		print("[flame] stream %s look %s: %.1f deg apart, stream pitch %.1f -- RESULT: %s" % [
+			str(fwd.snapped(Vector3.ONE * 0.01)), str(look.snapped(Vector3.ONE * 0.01)), off,
+			rad_to_deg(asin(clampf(fwd.y, -1.0, 1.0))), "ok" if off < 6.0 else "FAILED"])
+	world.get_tree().quit()
+
 func tick_small_arms(delta: float) -> void:
+	_flame_test(delta)
 	if _sa_kit == "" or not world.running:
 		return
 	if _sa_aim == "" and not is_instance_valid(world.walker):

@@ -217,6 +217,12 @@ func _fight(delta: float) -> void:
 		aim = _lay(start, lay_at, speed, fall, sky, air_k)
 	if zeroed:
 		aim = w.turrets(aim, look, w.kit_idx)
+	if g.get("flame", false):
+		# Pointed, not laid. Laid like a round to the weapon's zero at a
+		# muzzle speed of seventeen metres a second, the only solution was a
+		# lob nearly straight up, and the jet went into the sky. Its sag is
+		# drawn by `Flame`; where it goes is where he is looking.
+		aim = look
 	var quiet: bool = w.is_quiet()
 	if g.has("launcher"):
 		if String(g["launcher"]) == "sam":
