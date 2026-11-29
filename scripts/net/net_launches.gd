@@ -203,8 +203,10 @@ func share_round(r: Node) -> void:
 	var d := {}
 	if r is Firearm.Frag:
 		var f := r as Firearm.Frag
+		_frags += 1
+		f.key = "%d:%d" % [link.my_id, _frags]
 		d = {"k": "frag", "o": f.global_position, "v": f.vel, "fuse": f.fuse,
-			"flash": f.flash, "team": link.lt(f.team)}
+			"flash": f.flash, "team": link.lt(f.team), "key": f.key}
 	elif r is Firearm.Rocket:
 		var k := r as Firearm.Rocket
 		d = {"k": "rkt", "o": k.global_position, "v": k.vel, "fall": k.fall,
@@ -218,6 +220,17 @@ func share_round(r: Node) -> void:
 		return
 	d["by"] = _who_of(link.world.get("walker"))
 	_send(d)
+
+## Grenades thrown here and shared, for their keys.
+var _frags := 0
+
+## One of ours was shot and went off early: everyone's picture of it goes off
+## where it was, rather than flying on to its fuse.
+func share_pop(f: Firearm.Frag) -> void:
+	if not link.active or not is_instance_valid(f) or f.key == "":
+		return
+	_send({"k": "frag_pop", "key": f.key, "o": f.global_position,
+		"by": "p:%d" % link.my_id})
 
 ## A strike called here, for everyone else to see: what it was, where, and
 ## where the man who called it was standing and facing -- which is where the
@@ -309,8 +322,16 @@ func net_launch(d: Dictionary) -> void:
 			fg.fuse = float(d.get("fuse", 2.9))
 			fg.team = team
 			fg.vel = d.get("v", Vector3.ZERO)
+			fg.key = String(d.get("key", ""))
 			scn.add_child(fg)
 			fg.global_position = at
+		"frag_pop":
+			var k := String(d.get("key", ""))
+			for g in scn.get_tree().get_nodes_in_group(&"grenades"):
+				var pf := g as Firearm.Frag
+				if pf != null and pf.key == k:
+					pf.global_position = at
+					pf.shot_off()
 		"rkt":
 			var rk := Firearm.Rocket.new()
 			rk.harmless = true

@@ -310,6 +310,7 @@ func _fly(delta: float) -> void:
 	var wall_t: float = Obstacles.segment(from, to)
 	var dirt_t: float = _ground_t(from, to)
 	var end: Vector3 = to if minf(wall_t, dirt_t) >= 1.0 else from.lerp(to, minf(wall_t, dirt_t))
+	Firearm.Frag.struck(get_tree(), from, end)
 	global_position = end
 	if vel.length_squared() > 1.0:
 		look_at(end + vel, Vector3.UP)
@@ -409,6 +410,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	var cut: float = minf(wall, dirt)
 	if cut < 1.0:
 		stop = from.lerp(to_in, cut)
+	# a grenade in the air, or on the ground, in the round's way
+	Firearm.Frag.struck(get_tree(), from, stop)
 	var best: Node = null
 	var best_t := 2.0
 	var best_k := 0.0

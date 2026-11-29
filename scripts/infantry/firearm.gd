@@ -500,6 +500,46 @@ class Frag extends Node3D:
 	## off here, and the damage is the thrower's machine's to deal. A stun
 	## grenade's flash is not damage: it dazzles whoever here is looking at it.
 	var harmless := false
+	## Shot in the air, or lying there: a round through it sets it off where
+	## it is. Generous for something a few centimetres across -- it is a
+	## tumbling thing seen for a second -- but it has to be laid on it.
+	const SHOT_R := 0.25
+	## How many are out, so a round in flight asks nothing of them when there
+	## are none.
+	static var live := 0
+	## Which one this is across the wire: the thrower's machine says when it
+	## went off early, and every picture of it goes off with it.
+	var key := ""
+
+	func _enter_tree() -> void:
+		add_to_group(&"grenades")
+		live += 1
+
+	func _exit_tree() -> void:
+		live -= 1
+
+	## Any grenade a round's step from `a` to `b` passes through goes off.
+	## On the thrower's own machine only: a picture of somebody else's waits to
+	## be told, or it went off here and flew on there.
+	static func struck(tree: SceneTree, a: Vector3, b: Vector3) -> void:
+		if live <= 0 or tree == null:
+			return
+		for g in tree.get_nodes_in_group(&"grenades"):
+			var f := g as Frag
+			if f == null or f.harmless or f.fuse <= 0.0:
+				continue
+			var p: Vector3 = f.global_position
+			if Geometry3D.get_closest_point_to_segment(p, a, b).distance_squared_to(p) < SHOT_R * SHOT_R:
+				f.shot_off()
+
+	## Set off where it is, now: by a round, or by word from the thrower's
+	## machine.
+	func shot_off() -> void:
+		if fuse <= 0.0:
+			return
+		fuse = 0.0
+		if not harmless and key != "" and Sim.net != null:
+			Sim.net.launches.share_pop(self)
 
 	func _ready() -> void:
 		var st := MeshKit.begin()

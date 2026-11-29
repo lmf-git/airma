@@ -36,6 +36,16 @@ func parse_arg(a: String) -> bool:
 		_shot_zoom = true
 	elif a == "--podmark":
 		_shot_podmark = true
+	elif a.begins_with("--podsky="):
+		_shot_podsky = true
+		var py: PackedStringArray = a.substr(9).split(",")
+		_podsky_pitch = float(py[0])
+		if py.size() > 1:
+			_podsky_yaw = float(py[1])
+	elif a == "--podsky":
+		# with --preset=free:ID --shot=: the sensor page up on the TV channel,
+		# looking just under the horizon -- the sky, the cloud and the haze
+		_shot_podsky = true
 	elif a == "--objshot":
 		_shot_obj = true
 	elif a.begins_with("--lookfrom="):
@@ -252,6 +262,29 @@ func tick_shot_podmark(delta: float) -> void:
 			world.pod._process(0.016)
 			world.pod.designate()
 			world.pod.toggle()
+#endregion
+
+
+#region --podsky
+var _shot_podsky := false
+var _podsky_t := 0.0
+## --podsky=PITCH[,YAW]: where the pod looks, radians up from level and round
+## from the nose, at its widest field of view
+var _podsky_pitch := -0.03
+var _podsky_yaw := 0.0
+
+func tick_shot_podsky(delta: float) -> void:
+	if _shot_podsky and world.running and is_instance_valid(world.player):
+		_podsky_t += delta
+		if _podsky_t > 1.0:
+			world.pod.platform = world.player
+			if not world.pod.active:
+				world.pod.toggle()
+			world.pod.channel = SensorPod.CH_TV
+			world.pod.mode = SensorPod.SLEW
+			world.pod.yaw = _podsky_yaw
+			world.pod.pitch = _podsky_pitch
+			world.pod.zoom_step = 0
 #endregion
 
 

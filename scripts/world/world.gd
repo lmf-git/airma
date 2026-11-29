@@ -1623,6 +1623,15 @@ func _offer_round(shot: Node3D, shooter: Node) -> void:
 		or (is_instance_valid(ship) and shooter == ship)
 	if not mine or cam.riding():
 		return
+	# His own rifle round, ridden as the range rides one: told what it is, so
+	# the camera sits a bullet's length off it rather than a missile's, and
+	# drawn as the bullet itself instead of the glowing streak in front of
+	# the lens. Off the range nothing had ever told a round its calibre.
+	if on_foot and shot is Tracer and (shot as Tracer).small and is_instance_valid(walker):
+		var t := shot as Tracer
+		if t.cal.is_empty():
+			t.cal = Firearm.CAL.get(String(walker.gun_spec().get("id", "")), {})
+		t.show_round(true)
 	_ride(shot)
 
 ## Put the chase camera on a round, taking the screen from whatever camera has

@@ -3,7 +3,8 @@ extends RefCounted
 ## Slow motion, for a single player: the `time_slow` key (') puts the whole
 ## world at a quarter speed and takes it back, at any time; and with it on, a
 ## round ridden on the weapon camera (Y) is slowed further, by how fast it is
-## going, so a rifle bullet can be watched all the way to what it hits.
+## going. A bullet from his own firearm ridden on the weapon camera is always
+## slowed, to the firing range's speed (`BULLET`), and drawn as the bullet.
 ##
 ## Not with anybody else in the match. Every machine runs its own clock in
 ## step with the others, and one of them going at a quarter speed is simply
@@ -32,6 +33,14 @@ const EASE := 5.0
 ## Sound follows the clock down only this far: a twentieth of its pitch is a
 ## rumble below hearing, and a third is still plainly a gunshot, slowed.
 const SOUND_MIN := 0.3
+## A bullet of his own, ridden: the firing range's speed, key or no key -- at
+## a quarter, or at anything a missile could be watched at, a rifle round is
+## across the town before the camera has settled on it.
+const BULLET := 0.05
+## The ride on now is a bullet of his. Kept through the moment the camera
+## holds on the strike after the round itself is gone, as the range does, or
+## the impact plays at full speed.
+var _bullet := false
 
 func _init(w: World) -> void:
 	world = w
@@ -51,10 +60,20 @@ func toggle() -> void:
 
 ## What the clock should run at now.
 func wanted() -> float:
-	if not on or shared() or not world.running:
+	if shared() or not world.running:
+		_bullet = false
 		return 1.0
 	var cam: ChaseCamera = world.cam if is_instance_valid(world.cam) else null
-	if cam == null or not cam.riding() or not is_instance_valid(cam.weapon_cam):
+	var riding: bool = cam != null and cam.riding()
+	if not riding:
+		_bullet = false
+	elif is_instance_valid(cam.weapon_cam):
+		_bullet = cam.weapon_cam is Tracer and (cam.weapon_cam as Tracer).small
+	if _bullet:
+		return BULLET
+	if not on:
+		return 1.0
+	if not riding or not is_instance_valid(cam.weapon_cam):
 		return SLOW
 	var r: Node3D = cam.weapon_cam
 	var v := Vector3.ZERO
@@ -87,7 +106,9 @@ func _ease(delta: float) -> void:
 	var now: float = Engine.time_scale
 	if is_equal_approx(now, want):
 		return
-	if now <= 0.0:
+	# into a bullet ride at once: eased, the round is most of the way to
+	# whatever it hits before the clock has come down
+	if now <= 0.0 or (_bullet and want < now):
 		Engine.time_scale = want
 		return
 	# eased in log space, in real time: a step from x1 to x0.05 and back

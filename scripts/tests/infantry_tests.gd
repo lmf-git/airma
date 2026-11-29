@@ -36,6 +36,8 @@ func parse_arg(a: String) -> bool:
 		_rest_test = true
 	elif a == "--slowtest":
 		_slow_test = true
+	elif a == "--grenadeshot":
+		_gshot_test = true
 	elif a.begins_with("--restshot="):
 		# windowed: also photograph him from the side at each box, into DIR
 		_rest_test = true
@@ -1315,6 +1317,62 @@ func _run_wreck_test() -> void:
 #endregion
 
 
+#region --grenadeshot
+## Grenades hung in the air in front of him and shot at: a round through one
+## sets it off there and then, long before its fuse; a round a metre wide of it
+## does not; a stun grenade goes the same way; and a picture of somebody else's
+## waits to be told. --preset=cqb:foot --grenadeshot
+var _gshot_test := false
+
+func tick_grenade_shot() -> void:
+	if not _gshot_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_gshot_test = false
+	_run_grenade_shot()
+
+func _run_grenade_shot() -> void:
+	var bad: Array = []
+	for i in 30:
+		await world.get_tree().physics_frame
+	var w: Walker = world.walker
+	var fwd := Vector3(-sin(w.yaw), 0.0, -cos(w.yaw))
+	var side := Vector3(-fwd.z, 0.0, fwd.x)
+	var muzzle: Vector3 = w.global_position + Vector3(0, 1.5, 0)
+	# [what, how far off the line the round goes, a picture of someone else's]
+	for case in [["frag", 0.0, false], ["frag", 1.0, false], ["flash", 0.05, false],
+			["frag", 0.0, true]]:
+		var f := Firearm.Frag.new()
+		f.flash = case[0] == "flash"
+		f.fuse = 6.0
+		f.team = 1
+		f.harmless = bool(case[2])
+		world.add_child(f)
+		var at: Vector3 = muzzle + fwd * 12.0 + Vector3(0, 0.5, 0)
+		f.global_position = at
+		# (a lambda copies a local, so the moment goes in a dictionary)
+		var gone := {"at": -1}
+		var fired_f: int = Engine.get_physics_frames()
+		f.tree_exiting.connect(func() -> void: gone["at"] = Engine.get_physics_frames() - fired_f)
+		var aim: Vector3 = (at + side * float(case[1]) - muzzle).normalized()
+		Effects.bullet(world, muzzle, aim * 900.0, w, 30.0, 0, 1.0, 1.4, 0.0011)
+		for k in int(Engine.physics_ticks_per_second * 0.5):
+			await world.get_tree().physics_frame
+		var went: bool = not is_instance_valid(f)
+		print("[gshot] %-5s round %.2f m off it%s: %s" % [case[0], float(case[1]),
+			" (a picture)" if case[2] else "", ("went off %.3f s after the shot, its fuse not near" % (float(gone["at"]) / Engine.physics_ticks_per_second)) if went else "still flying"])
+		var should: bool = float(case[1]) < Firearm.Frag.SHOT_R and not bool(case[2])
+		if should and not went:
+			bad.append("%s shot through did not go off" % case[0])
+		if not should and went:
+			bad.append("%s %.2f m off went off%s" % [case[0], float(case[1]), " (a picture)" if case[2] else ""])
+		if is_instance_valid(f):
+			f.queue_free()
+		for k in 10:
+			await world.get_tree().physics_frame
+	print("[gshot] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
 #region --slowtest
 ## Slow motion: the key's switch takes the clock to a quarter and back, a
 ## ridden round slows it further, and a shared match turns it off.
@@ -1384,6 +1442,43 @@ func _run_slow_test() -> void:
 		bad.append("off, x%.3f" % Engine.time_scale)
 	if absf(Sfx.slow - 1.0) > 0.01:
 		bad.append("off, sound x%.2f" % Sfx.slow)
+	# His own rifle on the weapon camera, slow-motion key off: ridden as the
+	# range rides one -- the bullet drawn, the clock at the range's speed.
+	world.street_fight._on_cqb_deploy("foot")
+	if is_instance_valid(world.deploy_ui):
+		world.deploy_ui.visible = false
+	await _settle(1.0)
+	world.weapon_cam_on = true
+	world.walker.pitch = 0.02
+	Input.action_press(&"foot_fire")
+	var rode: Node3D = null
+	var until: int = Time.get_ticks_msec() + 3000
+	while Time.get_ticks_msec() < until and rode == null:
+		await world.get_tree().process_frame
+		if is_instance_valid(world.cam.weapon_cam):
+			rode = world.cam.weapon_cam
+	Input.action_release(&"foot_fire")
+	if rode == null:
+		bad.append("firing the rifle with the weapon camera armed rode nothing")
+	else:
+		await world.get_tree().process_frame
+		var rt: Tracer = rode as Tracer if rode is Tracer else null
+		var drawn: bool = rt != null and rt._round != null and rt._round.visible
+		print("[slow] rifle round ridden: %s, calibre %s, drawn as a bullet %s, clock x%.3f" % [
+			rode.get_class() if rt == null else "Tracer", str(rt != null and not rt.cal.is_empty()),
+			str(drawn), Engine.time_scale])
+		if rt == null or rt.cal.is_empty():
+			bad.append("the ridden round has no calibre")
+		if not drawn:
+			bad.append("the ridden round is not drawn as a bullet")
+		if absf(Engine.time_scale - SlowMotion.BULLET) > 0.005:
+			bad.append("riding a bullet the clock is x%.3f, not x%s" % [Engine.time_scale, str(SlowMotion.BULLET)])
+	world.weapon_cam_on = false
+	world.cam.weapon_cam = null
+	await _settle(4.0)
+	print("[slow] after the bullet: x%.3f" % Engine.time_scale)
+	if absf(Engine.time_scale - 1.0) > 0.01:
+		bad.append("after the bullet ride, x%.3f" % Engine.time_scale)
 	# a shared match: refused, and switched off if it was on
 	sm.toggle()
 	await _settle(0.5)

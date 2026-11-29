@@ -29,6 +29,8 @@ var fullscreen := false
 const ZOOMS := [26.0, 9.0, 3.2, 1.2]
 
 var _vp: SubViewport
+## The pod's far plane, at the least: the view's own, when that is further.
+const FAR_MIN := 45000.0
 var _cam: Camera3D
 var _tex: TextureRect
 var _font: Font
@@ -79,7 +81,7 @@ func _ready() -> void:
 	add_child(_vp)
 
 	_cam = Camera3D.new()
-	_cam.far = 45000.0
+	_cam.far = FAR_MIN
 	_cam.near = 0.5
 	_cam.fov = ZOOMS[zoom_step]
 	_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
@@ -249,6 +251,15 @@ func place_now() -> void:
 	if dir.length() < 0.5:
 		return
 	_cam.global_position = origin
+	# As far as the view's own camera sees. The air and the cloud are drawn on
+	# spheres carried round that camera at a fifth of its far plane (see
+	# `Atmosphere.follow`), which is a hundred kilometres and more once
+	# `Planet.follow` has put it out to the horizon: past this camera's
+	# forty-five, so the pod drew neither, and its ground stopped in a
+	# straight edge at forty-five kilometres under a bare sky.
+	var view: Camera3D = get_viewport().get_camera_3d() if is_inside_tree() else null
+	if view != null and view != _cam and not view.has_meta(&"ride_planes"):
+		_cam.far = maxf(FAR_MIN, view.far)
 	var up := Vector3.UP if absf(dir.y) < 0.985 \
 		else _mount_xf(platform).basis.y
 	_cam.look_at(origin + dir * 1000.0, up)
