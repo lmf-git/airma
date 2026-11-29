@@ -472,6 +472,57 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 ## for the same reason the clutter does.
 var _ruin_mat: Material = null
 
+## This town, as other machines name it: see `ExplosiveBarrel`.
+## Fixed when the town is built, from the same centre its layout is seeded
+## from: the chart may move under it later, and the name must not.
+var _key := ""
+func key() -> String:
+	if _key == "":
+		_key = "%d_%d" % [roundi(centre.x), roundi(centre.y)]
+	return _key
+
+## The drums put down, in order.
+var barrels: Array = []
+const BARRELS := 18
+
+func _barrels() -> void:
+	var brng := RandomNumberGenerator.new()
+	brng.seed = hash(key()) + 7
+	var tries := 0
+	while barrels.size() < BARRELS and tries < 400:
+		tries += 1
+		var x: float = centre.x + _snap(brng.randf_range(-HALF + 10.0, HALF - 10.0))
+		var z: float = centre.y + _snap(brng.randf_range(-HALF + 10.0, HALF - 10.0))
+		# in twos and threes, against something, as they are left
+		var group: int = 1 + brng.randi() % 3
+		if not _room(x, z, 1.4):
+			continue
+		for k in group:
+			var bx: float = x + (k % 2) * 0.68
+			var bz: float = z + floorf(float(k) / 2.0) * 0.68
+			var g: float = _ground(bx, bz)
+			var b := ExplosiveBarrel.new()
+			b.name = "Barrel%d" % barrels.size()
+			b.set_key = key()
+			b.idx = barrels.size()
+			add_child(b)
+			b.global_position = Vector3(bx, g + ExplosiveBarrel.HEIGHT * 0.5, bz)
+			b.box = Obstacles.add_box(Vector3(bx, g, bz), ExplosiveBarrel.RADIUS,
+				ExplosiveBarrel.HEIGHT, ExplosiveBarrel.RADIUS, 0.0)
+			Obstacles.set_light(b.box)
+			barrels.append(b)
+		if not await _pause():
+			return
+
+## The drum another machine says has gone up.
+static func barrel_blown_remote(set_key: String, idx: int) -> void:
+	for s in live:
+		var ts := s as TownSet
+		if ts == null or not is_instance_valid(ts) or ts.key() != set_key:
+			continue
+		if idx >= 0 and idx < ts.barrels.size() and is_instance_valid(ts.barrels[idx]):
+			(ts.barrels[idx] as ExplosiveBarrel).blow_remote()
+
 func _ruin(cx: float, cz: float) -> void:
 	var o := Vector3(cx, _seat(cx, cz, 6.5), cz)
 	if _ruin_mat == null:
@@ -1122,6 +1173,8 @@ func build(at: Vector2, of_site: Dictionary) -> void:
 func _build(at: Vector2, of_site: Dictionary) -> void:
 	centre = Vector2(snappedf(at.x, CELL), snappedf(at.y, CELL))
 	site = of_site
+	_key = ""
+	key()
 	_rng.seed = 90210 + int(absf(centre.x) * 3.0 + absf(centre.y) * 7.0)
 	var c3 := Vector3(centre.x, _ground(centre.x, centre.y), centre.y)
 	faction = String(site.get("faction", ""))
@@ -1292,6 +1345,10 @@ func _build(at: Vector2, of_site: Dictionary) -> void:
 			"small"][_rng.randi() % 6], ax, az, float(_rng.randi() % 2) * PI * 0.5)
 		if not await _pause():
 			return
+	# Drums of fuel in the yards and at the odd kerb. A seed of their own,
+	# after everything else, so the rest of the town comes out as it always
+	# did -- and the same drums, in the same order, on every machine.
+	await _barrels()
 	# Last, so that a door is only cut where nothing has been stood in front
 	# of it: the ground floors of the buildings themselves.
 	await _open_buildings()

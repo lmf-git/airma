@@ -727,6 +727,11 @@ func net_foot_shot(id: int, from: Vector3, dir: Vector3, kit: String, quiet: boo
 	if is_instance_valid(gh) and (gh as Pilot).has_gun():
 		muzzle = (gh as Pilot).muzzle_pos()
 		(gh as Pilot).kick(float(g.get("kick", 0.01)) * 30.0)
+	if g.get("flame", false):
+		# the jet, seen; what it burns is his machine's business
+		Flame.spray(world, gh as Node if is_instance_valid(gh) else null, peer_team(id), muzzle, dir,
+			float(g["cd"]), false)
+		return
 	Effects.muzzle_flash(world, muzzle + dir * 0.12, dir, 0.045 if quiet else 0.16)
 	if not quiet:
 		Firearm.report(world, g, muzzle)
@@ -736,6 +741,23 @@ func net_foot_shot(id: int, from: Vector3, dir: Vector3, kit: String, quiet: boo
 	var t_side: int = peer_team(id)
 	Effects.bullet(world, muzzle, dir * float(g["muzzle"]) + carrier_vel,
 		null, 0.0, t_side, 1.0, 3.5, Firearm.drag_of(g), 0.0)
+
+## A fuel drum gone up here: everybody else shows the blast and loses the
+## drum, without hurting anyone again (`ExplosiveBarrel`). Through the host,
+## like everything else a client says.
+func barrel_blown(set_key: String, idx: int) -> void:
+	if not active:
+		return
+	if is_host:
+		rpc("net_barrel", set_key, idx)
+	else:
+		rpc_id(1, "net_barrel", set_key, idx)
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_barrel(set_key: String, idx: int) -> void:
+	if is_host:
+		rpc("net_barrel", set_key, idx)
+	TownSet.barrel_blown_remote(set_key, idx)
 
 ## Only the host simulates the AI. Clients are told what exists and where it
 ## is, so every player in a co-op match is fighting the same aircraft rather

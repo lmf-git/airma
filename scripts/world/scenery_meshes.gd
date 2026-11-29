@@ -201,13 +201,25 @@ static func landmark_mesh(id: String, h: float, tone: Color) -> Node3D:
 	root.add_child(mi)
 	return root
 
+## A plain building block: walls, and the top of it in the roof's colour.
+## The roof was a slab half a unit thick laid over the top, and the block is
+## a unit cube scaled to each building, so on a twenty-metre building it was
+## a ten-metre box sat on the roof.
 static func block_mesh(w: float, h: float, d: float, roof: Color, wall: Color) -> ArrayMesh:
 	var st := MeshKit.begin()
-	MeshKit.box(st, Vector3(w, h, d), Vector3(0, h * 0.5, 0))
+	var x := w * 0.5
+	var z := d * 0.5
+	var c := [Vector3(-x, 0, -z), Vector3(x, 0, -z), Vector3(x, 0, z), Vector3(-x, 0, z)]
+	var nrm := [Vector3(0, 0, -1), Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(-1, 0, 0)]
+	for i in 4:
+		var a: Vector3 = c[i]
+		var b: Vector3 = c[(i + 1) % 4]
+		MeshKit.quad_n(st, a, b, b + Vector3(0, h, 0), a + Vector3(0, h, 0), nrm[i])
 	var m := MeshKit.panelled(wall, 0.92, 0.0, 3.2)
 	var mesh := MeshKit.finish(st, m)
 	var st2 := MeshKit.begin()
-	MeshKit.box(st2, Vector3(w * 1.04, 0.5, d * 1.04), Vector3(0, h + 0.2, 0))
+	var up := Vector3(0, h, 0)
+	MeshKit.quad_n(st2, c[0] + up, c[1] + up, c[2] + up, c[3] + up, Vector3.UP)
 	var arr: ArrayMesh = MeshKit.finish(st2, MeshKit.mat(roof, 0.95, 0.0))
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr.surface_get_arrays(0))
 	mesh.surface_set_material(1, MeshKit.mat(roof, 0.95, 0.0))

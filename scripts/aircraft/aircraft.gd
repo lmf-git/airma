@@ -204,6 +204,11 @@ func setup(id: String) -> void:
 	_props = _model.get("props", [])
 	_burners = _model.get("burners", [])
 	_rotors = _model.get("rotors", [])
+	for f in _model.get("crew", []):
+		crew.append({"node": f, "alive": true})
+	if not crew.is_empty():
+		add_to_group("crewed")
+	_refresh_crew()
 	_build_aero_fx()
 	_build_lights()
 	if bool(spec.get("awacs", false)):
@@ -431,7 +436,10 @@ func _tick_physics(delta: float) -> void:
 		return
 	_life_t += delta
 	var _pp := Sim.prof_at()
-	_pilot(delta)
+	if crew_dead:
+		_limp(delta)
+	else:
+		_pilot(delta)
 	Sim.prof_end(&"air.pilot", _pp)
 	var _pn := Sim.prof_at()
 	_animate_paced(delta)
@@ -501,6 +509,12 @@ func _animate_paced(delta: float) -> void:
 		_anim_wait = 2
 
 func _animate(delta: float) -> void:
+	# nobody in the seats of a parked aeroplane, or while its pilot climbs in
+	var act: Variant = get("active")
+	var manned: bool = not (act is bool and act == false) and get("auto") != "wait"
+	if manned != _crew_shown:
+		_crew_shown = manned
+		_refresh_crew()
 	# The cans follow the vector. A nose up demand deflects the exhaust upward,
 	# which is the opposite way from the force it puts on the airframe, so the
 	# pitch sign is negated here.
@@ -535,13 +549,30 @@ func _animate(delta: float) -> void:
 	if ladder_n != null:
 		ladder_n.visible = canopy_anim > 0.02
 	var target_gear := 1.0 if gear_down else 0.0
-	gear_anim = move_toward(gear_anim, target_gear, delta / 2.4)
+	gear_anim = move_toward(gear_anim, target_gear, delta / float(spec.get("gear_time", 2.4)))
 	flap_anim = move_toward(flap_anim, flaps, delta / 1.6)
+	# With doors, the doors open first, then the legs travel, then the main
+	# doors close behind them -- the same running backwards on the way up.
+	var gdoors: Array = _model.get("gear_doors", [])
+	var legs_t: float = gear_anim if gdoors.is_empty() else smoothstep(0.2, 0.8, gear_anim)
 	for gi in _gear_nodes.size():
 		var g: Node3D = _gear_nodes[gi]
-		g.rotation.x = deg_to_rad(88.0) * (1.0 - gear_anim)
+		var fold: String = String(g.get_meta("fold", ""))
+		if fold == "in":
+			g.rotation.z = float(g.get_meta("fold_sign")) * deg_to_rad(90.0) * (1.0 - legs_t)
+		elif fold == "fwd":
+			g.rotation.x = deg_to_rad(90.0) * (1.0 - legs_t)
+		else:
+			g.rotation.x = deg_to_rad(88.0) * (1.0 - legs_t)
 		g.visible = gear_anim > 0.01
 		_draw_oleo(g, gi, delta)
+	for d in gdoors:
+		var dn := d as Node3D
+		if not is_instance_valid(dn):
+			continue
+		var o: float = gear_anim if bool(dn.get_meta("stay")) else minf(gear_anim, 1.0 - gear_anim)
+		o = smoothstep(0.0, 1.0, clampf(o / 0.2, 0.0, 1.0))
+		dn.transform.basis = Basis(dn.get_meta("axis") as Vector3, float(dn.get_meta("ang")) * o)
 	for id in bays:
 		var b: Dictionary = bays[id]
 		if b["kind"] == "external":
@@ -553,7 +584,11 @@ func _animate(delta: float) -> void:
 			if bay["id"] == id:
 				ang = deg_to_rad(bay["door_angle"])
 		for d in doors:
-			d.rotation.z = ang * b["anim"] * float(d.get_meta("side"))
+			if d.has_meta("axis"):
+				# cut from the skin: on its own hinge line
+				d.transform.basis = Basis(d.get_meta("axis") as Vector3, float(d.get_meta("ang")) * b["anim"])
+			else:
+				d.rotation.z = ang * b["anim"] * float(d.get_meta("side"))
 		for s in stores:
 			if s["bay"] == id:
 				s["node"].visible = not s["gone"] and b["anim"] > 0.04
@@ -1557,7 +1592,7 @@ func _draw_oleo(pivot: Node3D, gi: int, delta: float) -> void:
 		return
 	if _oleo_s.size() != _gear_nodes.size():
 		_oleo_s.resize(_gear_nodes.size())
-	var glen: float = float(spec["gear"][gi]["len"])
+	var glen: float = float(pivot.get_meta("leg", spec["gear"][gi]["len"]))
 	var want: float = gear_comp[gi] if gi < gear_comp.size() else 0.0
 	_oleo_s[gi] = lerpf(_oleo_s[gi], minf(want, glen * 0.5), clampf(delta * 18.0, 0.0, 1.0))
 	var sh: float = _oleo_s[gi]
@@ -1735,7 +1770,7 @@ func set_weapon(idx: int) -> void:
 		_note("release cancelled")
 
 func fire() -> String:
-	if fire_cd > 0.0 or not alive:
+	if fire_cd > 0.0 or not alive or crew_dead:
 		return "reloading"
 	var w := current_weapon()
 	if w == "gun":
@@ -1861,7 +1896,7 @@ func gun_muzzle() -> Vector3:
 var gun_aim := Vector3.INF
 
 func fire_gun(world: Node) -> bool:
-	if ammo <= 0 or gun_cd > 0.0 or not alive:
+	if ammo <= 0 or gun_cd > 0.0 or not alive or crew_dead:
 		return false
 	if not spec.has("gun"):
 		return false
@@ -2622,7 +2657,75 @@ func _g_physiology(dt: float) -> void:
 	g_min = minf(g_min, g_load)
 
 func is_alive() -> bool:
-	return alive
+	return alive and not crew_dead
+
+# ------------------------------------------------------------------ crew
+## The people in it: {node, alive}. The first is whoever sits at the eye.
+var crew: Array = []
+## Everyone at the controls is dead: the aeroplane flies on with nobody
+## flying it until it hits something.
+var crew_dead := false
+var _crew_shown := true
+var _eye_view := false
+var _died_sent := false
+
+## The camera is in the seat: the man in it is not drawn, or the view is
+## the inside of his head.
+func set_eye_view(on: bool) -> void:
+	if on == _eye_view:
+		return
+	_eye_view = on
+	_refresh_crew()
+
+func _refresh_crew() -> void:
+	var bow: Variant = _model.get("bow", null)
+	if is_instance_valid(bow) and bow is Node3D:
+		(bow as Node3D).visible = _eye_view
+	for i in crew.size():
+		var n: Node3D = crew[i]["node"] as Node3D
+		if is_instance_valid(n):
+			n.visible = _crew_shown and not (i == 0 and _eye_view)
+
+## Where along `from`-`to` it first passes through one of the crew still
+## alive, as (fraction, index); x is -1 if it misses them all.
+func crew_cross(from: Vector3, to: Vector3) -> Vector2:
+	if crew.is_empty() or not _crew_shown:
+		return Vector2(-1.0, -1.0)
+	return FlightDeck.crew_cross(self, crew, from, to)
+
+## One of the crew hit. A ghost's crew belong to whoever is flying it: the
+## round is told to them as a kill on the aeroplane, which is what it is.
+func hit_crew(idx: int, at: Vector3, by: Node = null) -> void:
+	if idx < 0 or idx >= crew.size() or not bool(crew[idx]["alive"]) or not alive:
+		return
+	if ghost and Sim.net != null and Sim.net.active:
+		Sim.net.report_damage(self, health + 50.0)
+		return
+	crew[idx]["alive"] = false
+	FlightDeck.slump(crew[idx]["node"] as Node3D)
+	Effects.blood(get_tree().current_scene, at)
+	for c in crew:
+		if bool(c["alive"]):
+			return
+	_lose_crew(by)
+
+func _lose_crew(by: Node) -> void:
+	crew_dead = true
+	assist = false
+	ap_mode = ""
+	if Sim.debug_weapons:
+		print("[crew] %s: nobody left at the controls (by %s)" % [name, str(by.name) if is_instance_valid(by) else "-"])
+	if not _died_sent:
+		_died_sent = true
+		died.emit(self)
+
+## Nobody flying it: the stick goes where a slumped man puts it, a little
+## forward and drifting into a bank, and nothing else changes.
+func _limp(delta: float) -> void:
+	in_pitch = move_toward(in_pitch, -0.22, delta * 0.4)
+	in_roll = move_toward(in_roll, 0.18, delta * 0.2)
+	in_yaw = move_toward(in_yaw, 0.0, delta)
+	wheel_brake = false
 
 ## What a shooter should lead. For a ghost the rigid body's own velocity is
 ## whatever the physics server derived from the last teleport, which is noise;
@@ -2686,13 +2789,17 @@ func explode(with_pilot := true) -> void:
 	wrecked = true
 	health = 0.0
 	wreck_visuals()
-	# nobody aboard a drone to throw clear
-	if not with_pilot or bool(spec.get("unmanned", false)):
-		died.emit(self)
+	# nobody aboard a drone to throw clear, nor anyone alive in this one
+	if not with_pilot or bool(spec.get("unmanned", false)) or crew_dead:
+		if not _died_sent:
+			_died_sent = true
+			died.emit(self)
 		return
 	var rd := Ragdoll.new()
 	rd.spawn_from(Transform3D(global_transform.basis, global_transform * cockpit_offset()),
 		linear_velocity * 0.35 + Vector3(0, 6.0, 0))
 	get_tree().current_scene.add_child(rd)
-	died.emit(self)
+	if not _died_sent:
+		_died_sent = true
+		died.emit(self)
 

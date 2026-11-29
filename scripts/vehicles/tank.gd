@@ -968,7 +968,8 @@ func _tick_tank_p(delta: float) -> void:
 		else:
 			_ai_think(delta)
 			_ai_drive(delta)
-	if occupied and alive and not scripted:
+	_show_crew()
+	if occupied and alive and not scripted and not crew_dead:
 		_drive_input(delta)
 	elif occupied and alive:
 		turret_yaw = aim_yaw
@@ -1906,7 +1907,53 @@ func hit_radius() -> float:
 	return 1.8 if vclass() == "lav" else 3.4
 
 func is_alive() -> bool:
-	return alive
+	return alive and not crew_dead
+
+# ------------------------------------------------------------------ crew
+## Whoever is driving it, seen through its windows: {node, alive}. Built by
+## `TankModel` for a closed cab; shown while anybody is in it.
+var crew: Array = []
+var crew_dead := false
+
+func crew_cross(from: Vector3, to: Vector3) -> Vector2:
+	if crew.is_empty() or not (ai or occupied):
+		return Vector2(-1.0, -1.0)
+	return FlightDeck.crew_cross(self, crew, from, to)
+
+## The driver shot through the glass. The vehicle is out of the fight with
+## nobody to drive it -- a kill -- but it is not a wreck, and it rolls to a
+## stop where it is. Whoever does not simulate it tells whoever does.
+func hit_crew(idx: int, at: Vector3, by: Node = null) -> void:
+	if idx < 0 or idx >= crew.size() or not bool(crew[idx]["alive"]) or not is_alive():
+		return
+	if Sim.net != null and Sim.net.active and not Sim.net.is_host \
+			and (has_meta("net_id") or has_meta("zone_asset") or has_meta("net_unit")):
+		take_hit(health + 50.0, by)
+		return
+	crew[idx]["alive"] = false
+	FlightDeck.slump(crew[idx]["node"] as Node3D)
+	Effects.blood(get_tree().current_scene, at)
+	# the man beside the driver is just a man hit; the driver is the vehicle
+	if idx != 0:
+		return
+	if by != null and is_instance_valid(by):
+		last_by = by
+	last_cause = KillFeed.weapon_of(by)
+	crew_dead = true
+	ai = false
+	in_throttle = 0.0
+	in_steer = 0.0
+	in_brake = false
+	remove_from_group("boardable")
+	died.emit(self)
+
+## Show the driver while there is one.
+func _show_crew() -> void:
+	var shown: bool = (ai or occupied) and alive
+	for c in crew:
+		var n: Node3D = c["node"] as Node3D
+		if is_instance_valid(n) and n.visible != shown:
+			n.visible = shown
 
 ## See Aircraft.hull_distance: the walk-up scan has to compare like with like.
 ##

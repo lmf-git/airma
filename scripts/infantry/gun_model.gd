@@ -49,6 +49,36 @@ class Kit:
 		return tools[key]
 
 # --------------------------------------------------------------------- parts
+## Bipods, folded forward under the barrel: [half the gap between the legs,
+## height, hinge z, leg length, leg thickness]. Each leg is its own part on
+## a hinge, so it can be swung down onto whatever the weapon is laid on
+## (`Pilot._swing_bipod`).
+const BIPODS := {
+	"lmg": [0.013, -0.024, -0.36, 0.17, 0.006],
+	"fifty": [0.022, -0.030, -0.32, 0.32, 0.009],
+}
+
+static func _bipod(b: Array, mat: Material) -> Node3D:
+	var node := Node3D.new()
+	node.name = "Bipod"
+	var ln: float = b[3]
+	var w: float = b[4]
+	for sx in [-1.0, 1.0]:
+		var hinge := Node3D.new()
+		hinge.name = "Leg"
+		hinge.position = Vector3(float(sx) * float(b[0]), float(b[1]), float(b[2]))
+		hinge.set_meta("side", sx)
+		hinge.set_meta("len", ln)
+		var st := MeshKit.begin()
+		MeshKit.box(st, Vector3(w, w, ln), Vector3(0, 0, -ln * 0.5))
+		# a foot on the end
+		MeshKit.box(st, Vector3(w * 2.2, w * 1.6, w * 2.2), Vector3(0, 0, -ln + w))
+		var mi := MeshKit.mi(MeshKit.finish(st, mat), "M")
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		hinge.add_child(mi)
+		node.add_child(hinge)
+	return node
+
 static func _p(flat: Array) -> PackedVector2Array:
 	var out := PackedVector2Array()
 	var i := 0
@@ -176,6 +206,7 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 	k.add("dark", MeshKit.mat(PARK, 0.6, 0.3))
 	k.add("furn", MeshKit.mat(POLY, 0.82, 0.04))
 	k.add("mag", MeshKit.mat(BLACK, 0.6, 0.3))
+	k.add("pump", MeshKit.mat(WOOD, 0.62, 0.02))
 	var id := String(g["id"])
 	match id:
 		"carbine":
@@ -228,6 +259,10 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 		"mortar":
 			k.mats["furn"] = MeshKit.mat(OD.darkened(0.15), 0.8, 0.04)
 			_mortar(k, g)
+		"flamer":
+			k.mats["furn"] = MeshKit.mat(OD, 0.8, 0.04)
+			k.mats["mag"] = MeshKit.mat(Color(0.30, 0.31, 0.24), 0.6, 0.3)
+			_flamer(k, g)
 		_:
 			_ar(k, g, false)
 	if _rec_on:
@@ -236,9 +271,17 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 		# a vertical fore grip: a clamp on the fore-end and the post under it
 		var fg: Vector3 = g["foregrip"]
 		var fl: float = Firearm.FOREGRIP_LEN
-		blk(k.at("metal"), Vector3(0.030, 0.012, 0.040), fg + Vector3(0, 0.004, 0))
-		blk(k.at("furn"), Vector3(0.026, fl, 0.030), fg + Vector3(0, -fl * 0.5, 0.002))
-		blk(k.at("furn"), Vector3(0.030, 0.010, 0.034), fg + Vector3(0, -fl, 0.002))
+		# on a pump gun it is clamped to the pump, and goes back and forward
+		# with it (`Pilot._hold_weapon`); bolted to the gun it stayed where
+		# it was while the pump and the hand on the grip went back without it
+		var on_pump: bool = _touched.has(k.at("pump"))
+		var clamp_st: SurfaceTool = k.at("pump") if on_pump else k.at("metal")
+		var post_st: SurfaceTool = k.at("pump") if on_pump else k.at("furn")
+		blk(clamp_st, Vector3(0.030, 0.012, 0.040), fg + Vector3(0, 0.004, 0))
+		blk(post_st, Vector3(0.026, fl, 0.030), fg + Vector3(0, -fl * 0.5, 0.002))
+		blk(post_st, Vector3(0.030, 0.010, 0.034), fg + Vector3(0, -fl, 0.002))
+	if BIPODS.has(id):
+		root.add_child(_bipod(BIPODS[id], k.mats["metal"]))
 	var can: bool = quiet and Firearm.can_suppress(g)
 	var bore_y: float = 0.014 if g.get("hand", false) else 0.004
 	if can:
@@ -271,6 +314,11 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 		var lit := MeshKit.mat(Color(1.0, 0.1, 0.05), 0.4, 0.0, Color(1.0, 0.12, 0.05))
 		lit.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		root.add_child(MeshKit.mi(MeshKit.finish(dm, lit), "Dot"))
+	if _touched.has(k.at("pump")):
+		var pn := Node3D.new()
+		pn.name = "Pump"
+		pn.add_child(MeshKit.mi(MeshKit.finish(k.at("pump"), k.mats["pump"]), "M"))
+		root.add_child(pn)
 	var mag := Node3D.new()
 	mag.name = "Mag"
 	root.add_child(mag)
@@ -304,6 +352,56 @@ static func silhouette(id: String) -> Array:
 	_rec = []
 	_sil_cache[id] = out
 	return out
+
+## The underside of whatever is round the bore at `z` along weapon `id`:
+## the lowest point of the parts there that reach up to the barrel's line, so
+## a bipod folded under it or a magazine does not count. NAN if nothing is.
+static func fore_bottom(id: String, z: float) -> float:
+	var low := INF
+	for poly in silhouette(id):
+		var pts: PackedVector2Array = poly
+		var z0 := INF
+		var z1 := -INF
+		var top := -INF
+		for q in pts:
+			z0 = minf(z0, q.x)
+			z1 = maxf(z1, q.x)
+			top = maxf(top, q.y)
+		if z < z0 + 0.004 or z > z1 - 0.004 or top < -0.008:
+			continue
+		# the outline's lowest point across this station
+		var under := INF
+		for i in pts.size():
+			var a: Vector2 = pts[i]
+			var b: Vector2 = pts[(i + 1) % pts.size()]
+			if (a.x - z) * (b.x - z) <= 0.0 and absf(b.x - a.x) > 1e-6:
+				under = minf(under, lerpf(a.y, b.y, (z - a.x) / (b.x - a.x)))
+			elif absf(a.x - z) < 1e-6:
+				under = minf(under, a.y)
+		if under < INF and under < 0.0:
+			low = minf(low, under)
+	return NAN if low == INF else low
+
+## A flamethrower wand: a pistol grip and a fore grip on a long tube, the
+## nozzle with its igniter at the front, and the fuel tank slung under it.
+static func _flamer(k: Kit, g: Dictionary) -> void:
+	var m := k.at("metal")
+	var f := k.at("furn")
+	var ln: float = g["len"]
+	var sk: float = g["stock"]
+	tube(m, 0.022, 0.022, 0.06, -ln + 0.06, Vector3(0, 0.004, 0), 10)
+	tube(m, 0.030, 0.026, -ln + 0.06, -ln - 0.02, Vector3(0, 0.004, 0), 10)
+	# the igniter on top of the nozzle, the valve body over the grip
+	blk(m, Vector3(0.024, 0.024, 0.07), Vector3(0, 0.032, -ln + 0.05))
+	blk(m, Vector3(0.05, 0.06, 0.12), Vector3(0, 0.0, -0.02))
+	pistol_grip(f)
+	trigger_guard(m)
+	# a short stock and the tank under the wand, with its hose up into it
+	slab(f, _p([0.06, 0.02, 0.06 + sk, 0.024, 0.06 + sk, -0.09, 0.06 + sk - 0.03, -0.09,
+		0.08, -0.04]), 0.018)
+	tube(k.at("mag"), 0.05, 0.05, 0.02, -0.26, Vector3(0, -0.10, 0), 12)
+	blk(m, Vector3(0.02, 0.06, 0.02), Vector3(0, -0.04, -0.04))
+	sights(k, g, -ln + 0.12, 0.034)
 
 # --------------------------------------------------------------- AR family
 ## The M4 and, longer and heavier and in flat dark earth, the M110.
@@ -496,10 +594,12 @@ static func _m870(k: Kit, g: Dictionary) -> void:
 	tube(m, 0.0110, 0.0110, -0.142, -ln * 0.62 - 0.14, Vector3(0, -0.026, 0), 10)
 	tube(m, 0.0125, 0.0125, -ln * 0.62 - 0.14, -ln * 0.62 - 0.16, Vector3(0, -0.026, 0), 10)
 	blk(m, Vector3(0.010, 0.020, 0.01), Vector3(0, -0.011, -ln * 0.62 - 0.15))
-	# the wooden pump, ringed so the hand finds it
-	tube(f, 0.0235, 0.0235, -0.255, -0.41, Vector3(0, -0.022, 0), 12)
+	# the wooden pump, ringed so the hand finds it: its own part, which the
+	# hand works back and forward between shots (`Pilot._hold_weapon`)
+	var pump := k.at("pump")
+	tube(pump, 0.0235, 0.0235, -0.255, -0.41, Vector3(0, -0.022, 0), 12)
 	for i in 5:
-		tube(f, 0.0255, 0.0255, -0.27 - i * 0.03, -0.282 - i * 0.03, Vector3(0, -0.022, 0), 12)
+		tube(pump, 0.0255, 0.0255, -0.27 - i * 0.03, -0.282 - i * 0.03, Vector3(0, -0.022, 0), 12)
 	# the stock: a wooden wrist the hand closes round, a comb and the butt
 	var b: float = 0.09 + sk
 	slab(f, _p([0.030, 0.014, 0.120, -0.008, b - 0.012, 0.004, b - 0.012, -0.128,
@@ -592,8 +692,6 @@ static func _saw(k: Kit, g: Dictionary) -> void:
 	# gas block, front post, and the bipod folded forward under the barrel
 	slab(m, _p([-0.400, -0.030, -0.430, -0.030, -0.430, 0.020, -0.418, 0.046,
 		-0.412, 0.046, -0.400, 0.020]), 0.013)
-	for sx in [-1.0, 1.0]:
-		blk(m, Vector3(0.006, 0.006, 0.17), Vector3(sx * 0.013, -0.024, -0.445))
 	tube(m, 0.013, 0.013, -ln + 0.03, -ln - 0.02, Vector3(0, 0.004, 0), 8)
 	pistol_grip(f, 1.0, 0.017)
 	trigger_guard(m)
@@ -650,8 +748,6 @@ static func _m107(k: Kit, g: Dictionary) -> void:
 	tube(m, 0.017, 0.017, -0.30, -ln + 0.09, Vector3(0, 0.004, 0), 12)
 	slab(m, _p([-0.24, 0.048, -0.24, 0.092, -0.36, 0.092, -0.36, 0.030, -0.345, 0.030,
 		-0.345, 0.080, -0.255, 0.080, -0.255, 0.048]), 0.007)
-	for sx in [-1.0, 1.0]:
-		blk(m, Vector3(0.009, 0.009, 0.32), Vector3(sx * 0.022, -0.030, -0.48))
 	blk(m, Vector3(0.05, 0.020, 0.03), Vector3(0, -0.012, -0.32))
 	# the muzzle brake: two chambers, a slab with the sides cut away
 	slab(m, _p([-ln + 0.09, -0.022, -ln - 0.02, -0.022, -ln - 0.02, 0.030, -ln + 0.09, 0.030]),

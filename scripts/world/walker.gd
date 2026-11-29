@@ -401,6 +401,8 @@ var _fall_peak := 0.0
 var _trigger_was := false
 var _reload_span := 1.0
 var _pump_in := 0.0
+## The pump being worked after a shot, 0 to 1, or -1: what the hands show.
+var _pump_t := -1.0
 var _sprint := false
 var _steps_seen := 0
 var _since_hit := 99.0
@@ -1189,6 +1191,7 @@ const CROUCH_EYE := 1.34
 ## `_animate` lifts the muzzle off it: he cannot fire through it.
 func _rest_up(delta: float, g: Dictionary, moving: bool) -> void:
 	var want := 0.0
+	var laid := false
 	var aiming: bool = (Sim.held(&"ads") or hold_ads or ads_latched) and reloading <= 0.0
 	if crouching and on_floor and not prone and not moving and frame == null and not dead \
 			and aiming and not g.get("hand", false) and absf(pitch) < 0.5:
@@ -1206,8 +1209,13 @@ func _rest_up(delta: float, g: Dictionary, moving: bool) -> void:
 		var need: float = top + REST_OVER - eye_y if top > -INF else -INF
 		if need >= -REST_DOWN:
 			want = minf(need, REST_UP)
+			laid = true
+	# lying down on the sights, the ground is what it is laid on
+	if prone and aiming and not dead and frame == null:
+		laid = true
 	_rest_h = move_toward(_rest_h, want, delta * 0.9)
 	body.in_rest = _rest_h
+	body.in_mount = laid
 
 func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	var g: Dictionary = gun_spec()
@@ -1279,6 +1287,8 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		# the canopy banks into the turn
 		_canopy.rotation = Vector3(0.0, 0.0, -_chute_turn * 0.28)
 	body.in_reload = (1.0 - clampf(reloading / _reload_span, 0.0, 1.0)) if reloading > 0.0 else -1.0
+	body.in_reload_empty = reloading > 0.0 and arms._reload_empty
+	body.in_pump = _pump_t
 	if _trav == "":
 		if _grab_t >= 0.0:
 			body.in_action = "grab"

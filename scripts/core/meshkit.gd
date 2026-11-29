@@ -286,6 +286,19 @@ static func cone(st: SurfaceTool, r0: float, r1: float, z0: float, z1: float,
 		rings[i] = r
 	loft(st, rings, at + Vector3(0, 0, (z0 + z1) * 0.5), caps, caps)
 
+## The inside of the same tube, facing in: a cowling or a tailpipe open at
+## an end is seen into, and an outer skin alone is one sided -- from the
+## mouth you looked straight through its far wall.
+static func cone_in(st: SurfaceTool, r0: float, r1: float, z0: float, z1: float,
+		at: Vector3, seg := 10) -> void:
+	var rings := [ring(r0, r0, 0.0, z0, 2.0, seg), ring(r1, r1, 0.0, z1, 2.0, seg)]
+	for i in rings.size():
+		var r: PackedVector3Array = rings[i]
+		for k in r.size():
+			r[k] = r[k] + at
+		rings[i] = r
+	loft(st, rings, at + Vector3(0, 0, (z0 + z1) * 0.5), false, false, true)
+
 static func mat(albedo: Color, rough := 0.55, metal := 0.25, emis := Color.BLACK) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = albedo

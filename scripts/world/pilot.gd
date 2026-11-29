@@ -95,6 +95,91 @@ func _ball(r: float, at: Vector3, col: Color, scl := Vector3.ONE, dome := false)
 		_meshes[key] = sm
 	return _put(_meshes[key], at, col, scl)
 
+# -------------------------------------------------------------------- kit
+# Pouches, grenades, a radio and a face. Each is one mesh coloured per
+# vertex and shared by every man, so the detail is three draws a figure,
+# not thirty.
+static var _kit: Dictionary = {}
+static var _kit_mat: StandardMaterial3D = null
+
+func _kit_mi(part: String) -> MeshInstance3D:
+	if not _kit.has(part):
+		_kit[part] = _build_kit(part)
+	if _kit_mat == null:
+		_kit_mat = MeshKit.mat(Color.WHITE, 0.85, 0.0)
+		_kit_mat.vertex_color_use_as_albedo = true
+		_kit_mat.vertex_color_is_srgb = true
+		_kit_mat.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_DITHER
+		_kit_mat.distance_fade_min_distance = 0.22
+		_kit_mat.distance_fade_max_distance = 0.48
+	var mi := MeshInstance3D.new()
+	mi.name = "Kit"
+	mi.mesh = _kit[part]
+	mi.material_override = _kit_mat
+	return mi
+
+const POUCH := Color(0.25, 0.26, 0.21)
+const FRAG := Color(0.24, 0.28, 0.17)
+const SMOKE := Color(0.36, 0.38, 0.33)
+const METAL := Color(0.45, 0.46, 0.47)
+
+static func _build_kit(part: String) -> ArrayMesh:
+	var st := MeshKit.begin()
+	match part:
+		"chest":
+			# three magazine pouches across the front, flaps over them
+			for x in [-0.085, 0.0, 0.085]:
+				st.set_color(POUCH)
+				MeshKit.box(st, Vector3(0.075, 0.10, 0.05), Vector3(x, 0.17, -0.172))
+				st.set_color(HARNESS)
+				MeshKit.box(st, Vector3(0.08, 0.022, 0.056), Vector3(x, 0.224, -0.172))
+			# two frags high on the right, a smoke on the left
+			for y in [0.30, 0.37]:
+				st.set_color(FRAG)
+				FlightDeck._tube(st, Vector3(0.15, y - 0.032, -0.15), Vector3(0.15, y + 0.032, -0.15),
+					0.027, 0.027, 8)
+				st.set_color(METAL)
+				MeshKit.box(st, Vector3(0.010, 0.05, 0.010), Vector3(0.178, y, -0.15))
+			st.set_color(SMOKE)
+			FlightDeck._tube(st, Vector3(-0.155, 0.27, -0.145), Vector3(-0.155, 0.37, -0.145), 0.024, 0.024, 8)
+			# a radio on the back of the left shoulder, and its whip
+			st.set_color(POUCH)
+			MeshKit.box(st, Vector3(0.07, 0.13, 0.08), Vector3(-0.13, 0.30, 0.15))
+			st.set_color(HARNESS)
+			FlightDeck._tube(st, Vector3(-0.13, 0.36, 0.16), Vector3(-0.15, 0.64, 0.19), 0.004, 0.003, 4)
+			# shoulder straps of the carrier
+			for x in [-0.12, 0.12]:
+				MeshKit.box(st, Vector3(0.05, 0.03, 0.26), Vector3(x, 0.46, 0.0))
+		"belt":
+			st.set_color(HARNESS)
+			MeshKit.box(st, Vector3(0.35, 0.045, 0.20), Vector3(0.0, 0.10, 0.0))
+			st.set_color(POUCH)
+			# dump pouch on the right hip, a first aid kit at the back,
+			# a pistol magazine pair on the left
+			MeshKit.box(st, Vector3(0.08, 0.12, 0.09), Vector3(0.20, 0.04, 0.05))
+			MeshKit.box(st, Vector3(0.15, 0.08, 0.06), Vector3(0.0, 0.08, 0.13))
+			MeshKit.box(st, Vector3(0.06, 0.08, 0.05), Vector3(-0.20, 0.07, -0.04))
+		"face":
+			# nose and mouth under the visor, ears either side
+			st.set_color(SKIN.darkened(0.06))
+			MeshKit.box(st, Vector3(0.022, 0.034, 0.024), Vector3(0.0, 0.084, -0.110))
+			for x in [-0.099, 0.099]:
+				MeshKit.box(st, Vector3(0.016, 0.042, 0.030), Vector3(x, 0.105, -0.008))
+			st.set_color(Color(0.36, 0.18, 0.16))
+			MeshKit.box(st, Vector3(0.042, 0.009, 0.010), Vector3(0.0, 0.047, -0.103))
+			# brows above the visor line, chin strap down to the jaw
+			st.set_color(Color(0.14, 0.11, 0.08))
+			for x in [-0.036, 0.036]:
+				MeshKit.box(st, Vector3(0.034, 0.008, 0.010), Vector3(x, 0.155, -0.104))
+			st.set_color(HARNESS)
+			for x in [-1.0, 1.0]:
+				FlightDeck._tube(st, Vector3(x * 0.104, 0.15, -0.01), Vector3(x * 0.05, 0.02, -0.07),
+					0.005, 0.005, 4)
+			# the night sight mount on the front of the helmet
+			st.set_color(Color(0.10, 0.10, 0.11))
+			MeshKit.box(st, Vector3(0.045, 0.035, 0.022), Vector3(0.0, 0.205, -0.135))
+	return MeshKit.finish(st)
+
 func _joint(parent: Node3D, at: Vector3, nm: String) -> Node3D:
 	var n := Node3D.new()
 	n.name = nm
@@ -133,9 +218,15 @@ func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0)) -> void:
 	head.add_child(_cap(0.032, 0.21, Vector3(0, 0.12, -0.098), VISOR, Vector3(1.0, 1.0, 0.7),
 		Vector3(0, 0, PI * 0.5)))
 	head.add_child(_cap(0.04, 0.10, Vector3(-0.125, 0.07, -0.02), Color(0.2, 0.2, 0.2)))
+	# a face under the visor, ears, a chin strap and a night sight mount
+	head.add_child(_kit_mi("face"))
 	_head_meshes = head.get_children()
 	# the neck goes with the head: in first person the eye is just above it
 	_head_meshes.append(neck)
+	# what he carries: magazines, grenades and a radio on the plate carrier,
+	# a belt with its pouches round the hips
+	torso.add_child(_kit_mi("chest"))
+	hips.add_child(_kit_mi("belt"))
 
 	for s in [-1.0, 1.0]:
 		var sh := _joint(torso, Vector3(s * 0.25, 0.44, 0), "Shoulder")
@@ -632,6 +723,13 @@ var in_crouch := false
 ## Crouched and resting the weapon on something: metres the kneeling body has
 ## come up (or down) to lay it on top. See `Walker._rest_up`.
 var in_rest := 0.0
+## A pump being worked after a shot, 0 to 1 (-1 not), and whether this
+## reload is from empty -- which ends with the charging handle pulled.
+var in_pump := -1.0
+var in_reload_empty := false
+## The weapon is laid on something (a wall top, or the ground, lying down):
+## a bipod comes down onto it.
+var in_mount := false
 ## Flat on his front.
 var in_prone := false
 ## How far down he actually is, 0 up to 1 flat. `in_prone` is what he has
@@ -721,6 +819,52 @@ func _shoulders_back(look: float) -> float:
 var _chest_s := Transform3D()
 ## How far the support hand has come back along the fore-end to reach it.
 var _grip_slide := 0.0
+## A bipod, and how far down it is: 0 folded, 1 standing on its feet.
+var _bipod_n: Node3D = null
+var _bipod := 0.0
+## The support hand goes to the legs and flips them down (or up) in the
+## first part of this; they swing in the rest.
+const BIPOD_TIME := 0.7
+const BIPOD_REACH := 0.4
+
+## Swing the legs to where `_bipod` has them.
+func _swing_bipod(delta: float) -> void:
+	if not is_instance_valid(_bipod_n):
+		return
+	_bipod = move_toward(_bipod, 1.0 if (in_mount and in_reload < 0.0) else 0.0, delta / BIPOD_TIME)
+	var e: float = smoothstep(BIPOD_REACH, 1.0, _bipod)
+	# Down as far as the thing it is laid on, not through it: a wall top or
+	# the ground under a man lying behind it stops the feet.
+	var drop_ang: float = PI * 0.5
+	if e > 0.0:
+		var h: Vector3 = _bipod_n.global_transform * (_bipod_n.get_child(0) as Node3D).position
+		var surf: float = maxf(global_position.y + _floor_under(h), Obstacles.top_at(h.x, h.z))
+		var ln: float = float((_bipod_n.get_child(0) as Node3D).get_meta("len"))
+		var drop: float = h.y - surf
+		if drop < ln:
+			drop_ang = clampf(asin(clampf(drop / ln, 0.0, 1.0)), 0.25, PI * 0.5)
+	for leg in _bipod_n.get_children():
+		var l := leg as Node3D
+		# folded forward along the barrel, then down onto it and splayed
+		l.rotation = Vector3(-drop_ang * e, 0.0, -float(l.get_meta("side")) * 0.32 * e)
+
+## How much of the support hand is on the bipod rather than the fore-end:
+## all of it while the legs are being flipped, none once they are.
+func _bipod_hand() -> float:
+	if not is_instance_valid(_bipod_n) or _bipod <= 0.0 or _bipod >= 1.0:
+		return 0.0
+	# out to the legs, flip, and back to the fore-end
+	return clampf(sin(PI * _bipod) * 1.6, 0.0, 1.0)
+
+## Where the hand takes hold of the legs, in world space.
+func _bipod_grip() -> Vector3:
+	var leg := _bipod_n.get_child(0) as Node3D
+	return leg.global_transform * Vector3(0.012, 0.0, -float(leg.get_meta("len")) * 0.45)
+
+## How far the support shoulder has come forward onto a long gun, 0 to 1.
+var _protract := 0.0
+const SHOULDER_L := Vector3(-0.25, 0.44, 0.0)
+const PROTRACT := Vector3(0.05, -0.015, -0.13)
 const GRIP_SLIDE_MAX := 0.20
 ## Where the butt of a stocked weapon sits, along the line of sight from the
 ## eye (negative is ahead of it): at the hip, and shouldered.
@@ -747,11 +891,16 @@ func equip(g: Dictionary, quiet := false) -> void:
 		add_child(weapon_mount)
 	if is_instance_valid(gun_node):
 		gun_node.queue_free()
-	gun = g
+	# its own copy: the table's entries are shared, and some are read-only
+	gun = Firearm.seat_hand(g.duplicate())
+	g = gun
 	gun_node = Firearm.build(g, quiet)
 	weapon_mount.add_child(gun_node)
 	muzzle = gun_node.get_node("Muzzle") as Node3D
 	_mag = gun_node.get_node("Mag") as Node3D
+	_bipod_n = gun_node.get_node_or_null("Bipod") as Node3D
+	_pump_n = gun_node.get_node_or_null("Pump") as Node3D
+	_bipod = 0.0
 	_draw = 1.0
 	_rear_high = _rear_at_eye(gun_node, float(g.get("sight", 0.08)))
 
@@ -1063,6 +1212,9 @@ func animate(delta: float) -> void:
 		want_eye.x += sin(_gait_ph) * bob * 0.5
 	_eye_s = _eye_s.lerp(want_eye, _k(delta, 13.0))
 
+	if not armed or in_action in ["chute", "wall", "ladder", "climb"]:
+		_protract = 0.0
+		arm_l.position = SHOULDER_L
 	if not armed:
 		return
 	if in_action == "chute":
@@ -1091,13 +1243,22 @@ func animate(delta: float) -> void:
 		return
 	if in_action == "wall" or in_action == "ladder":
 		_sling_weapon()
-		_climb_limbs()
+		_climb_limbs(delta)
 		return
 	if in_action == "climb":
 		_sling_weapon()
 		_hands_to_ledge(act)
 		return
+	# The support shoulder comes forward round the chest onto a long gun, as
+	# it does on a man holding one: square to it, a 63 cm arm fell five or
+	# six centimetres short of the fore-end, and the hand was slid back to
+	# the magazine well with daylight between it and the handguard.
+	var prot: float = _ready_s if not gun.get("hand", false) else 0.0
+	if in_reload >= 0.0:
+		prot *= 0.5
+	_protract = lerpf(_protract, prot, _k(delta, 8.0))
 	_place_weapon(delta, look, moving, speed)
+	_swing_bipod(delta)
 	_hold_weapon()
 	if in_action == "throw":
 		# The support hand: off the weapon, to the pouch, back past the ear,
@@ -1136,7 +1297,9 @@ const RUNG := 0.30
 ## and foot together; on a ladder they go to the rungs, which do not move, so a
 ## hand stays where it is until it lets go for the next one up -- that is what
 ## makes it read as climbing rather than as paddling at the wall.
-func _climb_limbs() -> void:
+func _climb_limbs(delta: float) -> void:
+	if in_action != "ladder":
+		_limb_rung.clear()
 	var up: Vector3 = global_transform.basis.y
 	var right: Vector3 = global_transform.basis.x
 	var to_torso := torso.global_transform.affine_inverse()
@@ -1152,9 +1315,17 @@ func _climb_limbs() -> void:
 		var foot: Vector3 = in_point + right * sgn * (0.13 if ladder else 0.17) \
 			- up * (1.52 + reach * 0.19)
 		if ladder:
-			# onto the rungs: the nearest one, held until the next is nearer
-			hand.y = snappedf(hand.y, RUNG)
-			foot.y = snappedf(foot.y, RUNG)
+			# Onto the rungs: the nearest one, held until the next is nearer,
+			# and then carried up (or down) to it, off the ladder and back
+			# on. Snapped straight to it, every hand and foot jumped a rung
+			# in one frame.
+			var back: Vector3 = global_transform.basis.z
+			var hy: Vector2 = _rung_track("h%d" % int(sgn), snappedf(hand.y, RUNG), delta)
+			hand.y = hy.x
+			hand += back * hy.y * 0.08
+			var fy: Vector2 = _rung_track("f%d" % int(sgn), snappedf(foot.y, RUNG), delta)
+			foot.y = fy.x
+			foot += back * fy.y * 0.07
 		else:
 			# the foot stands off the wall a little; it is on a hold, not in it
 			foot += global_transform.basis.z * 0.06
@@ -1169,6 +1340,25 @@ func _climb_limbs() -> void:
 		# toes to the wall, heel dropped
 		boot.transform.basis = shin.global_transform.basis.orthonormalized().inverse() \
 			* (global_transform.basis.orthonormalized() * Basis(Vector3.RIGHT, 0.25))
+
+## Each hand and foot on a ladder: [from y, to y, 0..1 of the move between].
+var _limb_rung := {}
+const RUNG_MOVE := 0.26
+
+## Where limb `key` is on the ladder with `want` the rung it should be on:
+## (its height, how far off the ladder it is lifted for the move, 0 to 1).
+func _rung_track(key: String, want: float, dt: float) -> Vector2:
+	var st: Array = _limb_rung.get(key, [])
+	if st.is_empty() or absf(float(st[1]) - want) > RUNG * 3.5:
+		# just got on (or was put somewhere): straight there
+		st = [want, want, 1.0]
+	elif absf(float(st[1]) - want) > 0.001:
+		var e0: float = smoothstep(0.0, 1.0, float(st[2]))
+		st = [lerpf(float(st[0]), float(st[1]), e0), want, 0.0]
+	st[2] = minf(float(st[2]) + dt / RUNG_MOVE, 1.0)
+	_limb_rung[key] = st
+	var e: float = smoothstep(0.0, 1.0, float(st[2]))
+	return Vector2(lerpf(float(st[0]), float(st[1]), e), sin(PI * float(st[2])))
 
 ## Across the back, out of the way of both hands.
 func _sling_weapon() -> void:
@@ -1255,6 +1445,35 @@ func _floor_under(at: Vector3) -> float:
 		global_position + Vector3(0.0, 1.7, 0.0))
 	return clampf(y - global_position.y, -0.45, 0.45)
 
+## The magazine through a reload, in step with the support hand
+## (`_hold_weapon`): pulled down out of the well and let go, then the fresh
+## one brought up from the pouch in the hand and pushed home. It was hidden
+## for the middle of the reload and appeared in the well all at once.
+const MAG_OUT := 0.15
+func _move_mag() -> void:
+	if gun.get("shells", false) or in_reload < 0.0:
+		_mag.visible = true
+		_mag.position = Vector3.ZERO
+		return
+	var p: float = clampf(in_reload, 0.0, 1.0)
+	var down := Vector3(0.0, -1.0, 0.0)
+	if p < 0.30:
+		# the old one, drawn out by the hand that has come to the well
+		_mag.visible = true
+		_mag.position = down * MAG_OUT * smoothstep(0.14, 0.30, p)
+	elif p < 0.46:
+		# dropped; the hand is at the pouch
+		_mag.visible = false
+	else:
+		_mag.visible = true
+		# in the hand, its base where the hand holds it...
+		var hand_w: Vector3 = fore_l.global_transform * Vector3(0, -ARM_2, 0)
+		var in_hand: Vector3 = gun_node.global_transform.affine_inverse() * hand_w \
+			- Vector3(0.0, -0.16, -0.07)
+		# ...lined up under the well, and pushed up into it
+		var under: Vector3 = down * MAG_OUT * (1.0 - smoothstep(0.62, 0.72, p))
+		_mag.position = in_hand.lerp(under, smoothstep(0.52, 0.62, p))
+
 ## Where the weapon goes: built in the eye's frame, so that wherever he looks
 ## it is where the eye expects it.
 func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> void:
@@ -1331,8 +1550,7 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 		pitch_r += 0.30 * dip
 		yaw_r += 0.18 * dip
 	if is_instance_valid(_mag):
-		_mag.visible = not (in_reload > 0.26 and in_reload < 0.70) \
-			or gun.get("shells", false)
+		_move_mag()
 	# coming up out of the holster or off the sling
 	_draw = move_toward(_draw, 0.0, delta * 3.2)
 	var dr: float = _draw * _draw
@@ -1366,6 +1584,7 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 		ks = 1.0
 		_sh_r = Vector3.ZERO
 		_sh_l = Vector3.ZERO
+	arm_l.position = SHOULDER_L + PROTRACT * _protract
 	_sh_r = _sh_r.lerp(inv * arm_r.global_position, ks)
 	_sh_l = _sh_l.lerp(inv * arm_l.global_position, ks)
 	var sh_r: Vector3 = _sh_r
@@ -1379,8 +1598,10 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 	# back toward the body: pulling the weapon in put the butt into the chest.
 	_grip_slide = 0.0
 	var v2: Vector3 = at - pull + wb * _grip_l() - sh_l
-	# (not off a fore grip, which is bolted where it is)
-	if v2.length() > reach and not hand and not gun.has("foregrip"):
+	# (not off a fore grip, which is bolted where it is, nor off a pump,
+	# which is what the hand is there to work)
+	if v2.length() > reach and not hand and not gun.has("foregrip") \
+			and not Firearm.is_shotgun(gun):
 		var along: Vector3 = wb * Vector3.BACK
 		var need: float = v2.length() - reach
 		# how far back along the weapon closes that gap, roughly
@@ -1454,13 +1675,35 @@ func _clear_of_chest(chest: Transform3D, at: Vector3, wb: Basis, butt: float) ->
 		+ chest.basis.orthonormalized() * Vector3(0.0, 0.0, -need) * (1.0 - t)
 
 func _grip_l() -> Vector3:
-	return gun.get("grip_l", Vector3(0.0, -0.05, -0.22)) + Vector3(0.0, 0.0, _grip_slide)
+	return gun.get("grip_l", Vector3(0.0, -0.05, -0.22)) + Vector3(0.0, 0.0, _grip_slide + _pump_back())
+
+## The pump's part, and how far back it is.
+var _pump_n: Node3D = null
+const PUMP_STROKE := 0.085
+func _pump_back() -> float:
+	if in_pump < 0.0 or not is_instance_valid(_pump_n):
+		return 0.0
+	return PUMP_STROKE * sin(PI * clampf(in_pump, 0.0, 1.0))
+
+## Where the charging handle is, for the pull at the end of a reload from
+## empty: on the top at the back of an AR, the left side of a SCAR, and the
+## bolt carrier on the right of an AK.
+func _charge_at() -> Vector3:
+	match String(gun.get("id", "")):
+		"ak":
+			return Vector3(0.026, 0.012, -0.05)
+		"scar":
+			return Vector3(-0.034, 0.014, -0.17)
+		_:
+			return Vector3(0.0, 0.034, 0.10)
 
 ## Both hands onto it. The support hand leaves the fore-end during a reload and
 ## goes to the magazine, to the pouch on his belt, and back.
 func _hold_weapon() -> void:
 	var to_torso := torso.global_transform.affine_inverse()
 	var wm := weapon_mount.global_transform
+	if is_instance_valid(_pump_n):
+		_pump_n.position = Vector3(0.0, 0.0, _pump_back())
 	_two_bone(arm_r, fore_r, to_torso * (wm * Firearm.GRIP_R), ARM_1, ARM_2,
 		Vector3(0.55, -1.0, 0.35))
 	var grip: Vector3 = to_torso * (wm * _grip_l())
@@ -1478,8 +1721,44 @@ func _hold_weapon() -> void:
 			grip = pouch.lerp(well, smoothstep(0.46, 0.72, p))
 		else:
 			grip = well.lerp(grip, smoothstep(0.72, 1.0, p))
+	# On a bipod a fifty is steadied from under the butt, not the fore-end:
+	# the support hand goes back to the rear grip once the legs are down.
+	if is_instance_valid(_bipod_n) and String(gun.get("id", "")) == "fifty" and in_reload < 0.0:
+		var rear := Vector3(0.0, -0.10, 0.10 + float(gun.get("stock", 0.0)) - 0.09)
+		grip = grip.lerp(to_torso * (wm * rear), smoothstep(0.75, 1.0, _bipod))
+	# From empty, the fresh magazine in, the hand goes up to the charging
+	# handle, pulls it back and lets it fly, then back to the fore-end.
+	var charging := false
+	if in_reload >= 0.72 and in_reload_empty and not gun.get("shells", false) \
+			and not gun.get("hand", false):
+		var q: float = (in_reload - 0.72) / 0.28
+		var pull: float = 0.07 * smoothstep(0.40, 0.65, q) * (1.0 - smoothstep(0.72, 0.78, q))
+		var handle: Vector3 = to_torso * (wm * (_charge_at() + Vector3(0.0, 0.0, pull)))
+		var k: float = smoothstep(0.0, 0.32, q) * (1.0 - smoothstep(0.82, 1.0, q))
+		grip = grip.lerp(handle, k)
+		charging = k > 0.5
+	var bh: float = _bipod_hand()
+	if bh > 0.0:
+		grip = grip.lerp(to_torso * _bipod_grip(), bh)
 	_two_bone(arm_l, fore_l, grip, ARM_1, ARM_2, Vector3(-0.45, -1.0, 0.15))
+	if bh > 0.5 or charging:
+		# a hand round a leg, not holding the fore-end
+		_relax_hand(_hand_l)
+		_show_fingers(_hand_l, _hands_near() and visible)
+		_hands_on_weapon_r(wm)
+		return
 	_hands_on_weapon(wm, grip)
+
+## Only the firing hand on the weapon.
+func _hands_on_weapon_r(wm: Transform3D) -> void:
+	if _hand_r.is_empty():
+		return
+	var near: bool = _hands_near() and visible
+	_show_fingers(_hand_r, near)
+	if near:
+		var wb: Basis = wm.basis.orthonormalized()
+		_grip_fingers(_hand_r, wm * Firearm.GRIP_R, wb * Vector3(0.0, -0.96, 0.27).normalized(),
+			0.016, wb * Vector3(-1.0, 0.0, 0.0), true)
 
 ## The fingers round the pistol grip and the fore-end, while the weapon is in
 ## the hands and somebody is close enough to see them.

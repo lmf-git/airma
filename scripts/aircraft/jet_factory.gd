@@ -14,6 +14,13 @@ static func build(spec: Dictionary) -> Dictionary:
 	mat_glass.emission = Color(0.16, 0.13, 0.05)
 	mat_glass.rim_enabled = true
 	mat_glass.rim = 0.8
+	# A hood that opens is a bubble over a tub with a man in it, and he can be
+	# seen in it -- and shot in it. A flight deck's windows are their own
+	# panes (see `FlightDeck`); the old glazing laid over a transport's nose
+	# stays opaque, since there is skin, not a cockpit, behind it.
+	var deck: bool = sh.has("flight_deck")
+	if bool(spec.get("canopy_opens", true)):
+		mat_glass = FlightDeck.clear_glass(sh["glass"])
 
 	var root := Node3D.new()
 	root.name = "Model"
@@ -70,8 +77,27 @@ static func build(spec: Dictionary) -> Dictionary:
 						mid.append(lerpf(float(stations[i][c]), float(stations[i + 1][c]), f))
 					stations.insert(i + 1, mid)
 					break
+	# Windows and gear doors cut out of the skin (see `FlightDeck.zones`): a
+	# station along each of their edges, and rings fine enough round to give
+	# them a shape.
+	var zones: Array = FlightDeck.zones(spec)
+	var zone_quads := {}
+	for zc in FlightDeck.splits(spec, zones):
+		for i in stations.size() - 1:
+			var za: float = stations[i][0]
+			var zb: float = stations[i + 1][0]
+			if absf(za - zc) < 0.03 or absf(zb - zc) < 0.03:
+				break
+			if za < zc and zb > zc:
+				var f: float = (zc - za) / (zb - za)
+				var mid: Array = []
+				for c in 5:
+					mid.append(lerpf(float(stations[i][c]), float(stations[i + 1][c]), f))
+				stations.insert(i + 1, mid)
+				break
+	var ring_n: int = FlightDeck.RING if not zones.is_empty() else 12
 	for s in stations:
-		rings.append(MeshKit.ring(s[1], s[2], s[3], s[0], s[4], 12))
+		rings.append(MeshKit.ring(s[1], s[2], s[3], s[0], s[4], ring_n))
 	var unmanned: bool = bool(spec.get("unmanned", false))
 	# Only a fighter's hood sits in a trough cut in the spine. An airliner or
 	# a tanker has a flight deck inside the nose behind windows, and cut like a
@@ -84,6 +110,14 @@ static func build(spec: Dictionary) -> Dictionary:
 	# cargo door. Each keeps its own panels, outside and in.
 	var tail_cut := {"ramp": [], "door": []}
 	var cut_out := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3) -> bool:
+		if not zones.is_empty():
+			var zi: int = FlightDeck.zone_at(zones, (a + b + c + d) * 0.25, stations)
+			if zi >= 0:
+				var zid: String = zones[zi]["id"]
+				if not zone_quads.has(zid):
+					zone_quads[zid] = []
+				(zone_quads[zid] as Array).append([a, b, c, d, n])
+				return true
 		var k: String = _tail_piece((a + b + c + d) * 0.25, n, ramp_z, hold_top)
 		if k == "":
 			return false
@@ -91,6 +125,11 @@ static func build(spec: Dictionary) -> Dictionary:
 		return true
 	MeshKit.loft(st, rings, Vector3(0, 0, sections[int(sections.size() * 0.5)][0]),
 		true, true, false, cut_out)
+	var deck_parts: Array = []
+	if deck:
+		FlightDeck.build_glass(root, zones, zone_quads, FlightDeck.clear_glass(sh["glass"]),
+			MeshKit.mat(Color(0.10, 0.10, 0.11), 0.7, 0.1))
+		deck_parts = FlightDeck.build_deck(root, spec, stations, zones)
 	# The hold's lining: the fuselage's own sections a little in from the
 	# skin, from the bulkhead at the front of the hold to the tail. A box of
 	# flat walls and a low flat ceiling inside a round fuselage was what the
@@ -250,7 +289,7 @@ static func build(spec: Dictionary) -> Dictionary:
 	# A transport or a gunship has a flight deck with windows let into the nose,
 	# not a blown bubble sitting proud of the spine. Anything that does not open
 	# its hood gets glazing that follows the fuselage instead.
-	if not opens:
+	if not opens and not deck:
 		var gz0: float = cp["z0"]
 		var gz1: float = cp["z1"]
 		var gy: float = cp["y"]
@@ -266,7 +305,7 @@ static func build(spec: Dictionary) -> Dictionary:
 			var q0 := Vector3(sin(a0) * gw * 0.92, gy + cos(a0) * 0.26, gz1)
 			var q1 := Vector3(sin(a1) * gw * 0.92, gy + cos(a1) * 0.26, gz1)
 			MeshKit.quad(cst, p0, p1, q1, q0, Vector3(0, gy, (gz0 + gz1) * 0.5))
-	else:
+	elif opens:
 		var crings := []
 		var steps := 9
 		for i in steps + 1:
@@ -341,7 +380,13 @@ static func build(spec: Dictionary) -> Dictionary:
 					n + Vector3(cos(a1) * r_out, sin(a1) * r_out, 0.62),
 					n + Vector3(cos(a0) * r_out, sin(a0) * r_out, 0.62)])
 				MeshKit.quad(nst_local, quad[0], quad[1], quad[2], quad[3], n)
+				# and its inner face, seen down the nozzle
+				var pn: Vector3 = (quad[1] - quad[0]).cross(quad[3] - quad[0]).normalized()
+				if pn.dot((quad[0] + quad[2]) * 0.5 - n) > 0.0:
+					pn = -pn
+				MeshKit.quad_n(nst_local, quad[0], quad[1], quad[2], quad[3], pn)
 			MeshKit.cone(nst_local, nr * 0.78, nr * 0.66, 0.62, 1.05, n, 12, false)
+			MeshKit.cone_in(nst_local, nr * 0.76, nr * 0.64, 0.62, 1.05, n, 12)
 		else:
 			# two dimensional vectoring nozzle: flat upper and lower ramps
 			var hw := nr * 0.92
@@ -567,6 +612,9 @@ void fragment() {
 			MeshKit.box(pst, Vector3(0.22, 1.05, pl * 0.34), pp + Vector3(0, pr * 0.8, -pl * 0.1))
 			root.add_child(_mounted(MeshKit.mi(MeshKit.finish(pst, mat_paint), "Nacelle")))
 			var fst2 := MeshKit.begin()
+			# the inside of the cowling, from the lip to the tailpipe
+			MeshKit.cone_in(fst2, pr * 0.84, pr * 0.97, -pl * 0.5, -pl * 0.18, pp, 12)
+			MeshKit.cone_in(fst2, pr * 0.97, pr * 0.87, -pl * 0.18, pl * 0.5, pp, 12)
 			MeshKit.cone(fst2, pr * 0.80, pr * 0.20, -pl * 0.42, -pl * 0.18, pp, 12, true)
 			# turbine bullet in the tailpipe. Without it the nacelle was a tube
 			# open at the back and you could see through the engine.
@@ -788,25 +836,38 @@ void fragment() {
 	# ---------------------------------------------------------------- gear
 	var mat_strut := MeshKit.mat(Color(0.62, 0.64, 0.66), 0.35, 0.85)
 	var mat_tyre := MeshKit.mat(Color(0.08, 0.08, 0.09), 0.85, 0.0)
-	for g in spec["gear"]:
+	var gear_doors: Array = []
+	var well_st: SurfaceTool = null
+	for gi in (spec["gear"] as Array).size():
+		var g: Dictionary = spec["gear"][gi]
 		var p: Vector3 = g["pos"]
 		var glen: float = g["len"]
 		var pivot := Node3D.new()
 		pivot.name = "Gear"
-		# the leg hangs from the wheel well in the belly down to the axle
-		pivot.position = Vector3(p.x, p.y + glen, p.z)
-		var strut := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.085
-		cyl.bottom_radius = 0.065
-		cyl.height = glen
-		cyl.radial_segments = 8
-		strut.mesh = cyl
-		strut.material_override = mat_strut
-		strut.position = Vector3(0, -glen * 0.5, 0)
-		pivot.add_child(strut)
-		var wheels := 1 if g["steer"] else 1
-		for w in wheels:
+		var fold: String = String(g.get("fold", ""))
+		if fold != "":
+			# A leg that stows in a well hangs from up inside the wing or the
+			# well, not from the skin: drawn from the belly it folded half its
+			# wheel out through the bottom of the aeroplane.
+			var leg: float = float(g["pivot_y"]) - p.y
+			pivot.position = Vector3(p.x, float(g["pivot_y"]), p.z)
+			pivot.set_meta("leg", leg)
+			pivot.set_meta("fold", fold)
+			pivot.set_meta("fold_sign", -signf(p.x))
+			_build_leg(pivot, g, leg, mat_strut, mat_tyre, mat_paint, out)
+		else:
+			# the leg hangs from the wheel well in the belly down to the axle
+			pivot.position = Vector3(p.x, p.y + glen, p.z)
+			var strut := MeshInstance3D.new()
+			var cyl := CylinderMesh.new()
+			cyl.top_radius = 0.085
+			cyl.bottom_radius = 0.065
+			cyl.height = glen
+			cyl.radial_segments = 8
+			strut.mesh = cyl
+			strut.material_override = mat_strut
+			strut.position = Vector3(0, -glen * 0.5, 0)
+			pivot.add_child(strut)
 			var wm := MeshInstance3D.new()
 			var wc := CylinderMesh.new()
 			wc.top_radius = g["r"]
@@ -821,12 +882,46 @@ void fragment() {
 			out["wheels"].append({"node": wm, "r": g["r"]})
 		root.add_child(pivot)
 		out["gear"].append(pivot)
+	# the doors and wells of the legs that have them, cut from the skin
+	var mat_well := MeshKit.mat(Color(0.33, 0.35, 0.37), 0.85, 0.2)
+	for z in zones:
+		if String(z["kind"]) != "door":
+			continue
+		var qs: Array = zone_quads.get(z["id"], [])
+		if qs.is_empty():
+			continue
+		var door := FlightDeck.build_door(z, qs, stations, mat_paint, mat_well)
+		root.add_child(door)
+		gear_doors.append(door)
+		if well_st == null:
+			well_st = MeshKit.begin()
+		var gz: Dictionary = spec["gear"][int(z["gear"])]
+		FlightDeck.build_cavity(well_st, z, stations, float(gz["pivot_y"]) + float(gz["r"]) + 0.25)
+	if well_st != null:
+		root.add_child(MeshKit.mi(MeshKit.finish(well_st, mat_well), "GearWells"))
+	out["gear_doors"] = gear_doors
 
 	# ---------------------------------------------------------------- bays
 	var mat_bay := MeshKit.mat(Color(0.09, 0.10, 0.11), 0.8, 0.1)
+	# a bay cut from the skin is lined in the light grey bays are painted
+	var mat_bay_in := MeshKit.mat(Color(0.52, 0.54, 0.56), 0.7, 0.15)
 	for bay in spec["bays"]:
 		var doors: Array[Node3D] = []
-		if bay["kind"] == "internal":
+		if bay.has("skin"):
+			# doors cut from the skin over a lined bay (see `FlightDeck.zones`)
+			var bst := MeshKit.begin()
+			for z in zones:
+				if String(z["kind"]) != "bay" or String(z["bay"]) != String(bay["id"]):
+					continue
+				var qs: Array = zone_quads.get(z["id"], [])
+				if qs.is_empty():
+					continue
+				var door := FlightDeck.build_door(z, qs, stations, mat_paint, mat_bay_in)
+				root.add_child(door)
+				doors.append(door)
+				FlightDeck.build_cavity(bst, z, stations, float(z["top"]))
+			root.add_child(MeshKit.mi(MeshKit.finish(bst, mat_bay_in), "BayLining"))
+		elif bay["kind"] == "internal":
 			var pv: Vector3 = bay["pivot"]
 			var span: float = bay["door_span"]
 			var dlen: float = bay["door_len"]
@@ -931,11 +1026,21 @@ void fragment() {
 	var coam := MeshKit.begin()
 	MeshKit.box(coam, Vector3(1.24, 0.26, 0.66), eye + Vector3(0, -0.54, -0.78))
 	MeshKit.box(coam, Vector3(1.06, 0.34, 0.10), eye + Vector3(0, -0.66, -1.09))
+	# The windscreen bow frames the view from the seat; seen from outside
+	# through a clear hood it stood out of the canopy, so it is its own part
+	# and is drawn only with the camera in the seat (`Aircraft._refresh_crew`).
+	var bow := MeshKit.begin()
 	for sx in [-1.0, 1.0]:
 		MeshKit.box(coam, Vector3(0.13, 0.34, 1.7), eye + Vector3(sx * 0.60, -0.50, -0.10))
 		# windscreen bow: high enough to frame the view instead of splitting it
-		MeshKit.box(coam, Vector3(0.035, 0.66, 0.04), eye + Vector3(sx * 0.53, 0.12, -1.30))
-	MeshKit.box(coam, Vector3(1.10, 0.04, 0.04), eye + Vector3(0, 0.45, -1.30))
+		MeshKit.box(bow, Vector3(0.035, 0.66, 0.04), eye + Vector3(sx * 0.53, 0.12, -1.30))
+	MeshKit.box(bow, Vector3(1.10, 0.04, 0.04), eye + Vector3(0, 0.45, -1.30))
+	var bow_mi := MeshKit.mi(MeshKit.finish(bow, MeshKit.mat(Color(0.085, 0.09, 0.095), 0.92, 0.0)), "Bow")
+	bow_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bow_mi.visible = false
+	root.add_child(bow_mi)
+	out["cockpit_parts"].append(bow_mi)
+	out["bow"] = bow_mi
 	var coam_mi := MeshKit.mi(MeshKit.finish(coam, MeshKit.mat(Color(0.085, 0.09, 0.095), 0.92, 0.0)), "Coaming")
 	coam_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(coam_mi)
@@ -990,6 +1095,15 @@ void fragment() {
 	root.add_child(dash_mi)
 	out["cockpit_parts"].append(dash_mi)
 
+	# A flight deck has its own furniture (see `FlightDeck.build_deck`): a
+	# fighter's tub, ejection seat and coaming in the middle of an airliner's
+	# nose were what its captain used to sit in.
+	if deck:
+		for part in out["cockpit_parts"]:
+			root.remove_child(part)
+			(part as Node).free()
+		out["cockpit_parts"] = deck_parts
+		out.erase("bow")
 	# A drone has no cockpit to furnish. The seat and the eye point are kept --
 	# the first-person view is the nose camera -- but nothing is built there.
 	if unmanned:
@@ -997,6 +1111,7 @@ void fragment() {
 			root.remove_child(part)
 			(part as Node).free()
 		out["cockpit_parts"] = []
+		out.erase("bow")
 		_add_sensor_ball(root, sh, mat_dark, mat_glass)
 
 	# tailhook, stowed under the aft fuselage
@@ -1021,8 +1136,97 @@ void fragment() {
 	out["nav_tips"] = [Vector3(-tip_x, float(wing["y"]) + 0.05, lerpf(tip_c.x, tip_c.y, 0.62)),
 		Vector3(tip_x, float(wing["y"]) + 0.05, lerpf(tip_c.x, tip_c.y, 0.62))]
 	out["cockpit"] = Vector3(0.0, cp["y"] - 0.10, lerpf(cp["z0"], cp["z1"], 0.34))
+	# The crew, hidden until an aircraft has somebody in it: a model built
+	# for a parked line or a hangar is empty. The first is whoever sits at
+	# the eye point. A captain sits on the left, his first officer on the
+	# right; the eye goes in the captain's seat.
+	var crew: Array = []
+	if deck:
+		var fd: Dictionary = sh["flight_deck"]
+		var hips := Vector3(-float(fd["seat_x"]), float(fd["hips_y"]), float(fd["hips_z"]))
+		out["seat"] = hips
+		out["cockpit"] = hips + Vector3(0, 0.75, -0.08)
+		for side in [-1.0, 1.0]:
+			var fig: Node3D = FlightDeck.crew_figure("airline", side, hash(str(spec.get("name", "")) + str(side)))
+			fig.position = Vector3(side * float(fd["seat_x"]), hips.y, hips.z)
+			crew.append(fig)
+	elif not unmanned:
+		var fig1: Node3D = FlightDeck.crew_figure("aircrew", 1.0, hash(str(spec.get("name", ""))))
+		fig1.position = out["seat"]
+		crew.append(fig1)
+	for f in crew:
+		(f as Node3D).visible = false
+		root.add_child(f)
+	out["crew"] = crew
 	_hang_on_wings(root, out, sh)
 	return out
+
+## A leg that stows in a well: oleo, a bogie of one or two wheels (child 1, so
+## `Aircraft._draw_oleo` can slide it), a drag brace and, for a main leg, the
+## door on its outer face that closes the slot it folds into.
+static func _build_leg(pivot: Node3D, g: Dictionary, leg: float, mat_strut: Material,
+		mat_tyre: Material, mat_paint: Material, out: Dictionary) -> void:
+	var r: float = g["r"]
+	var sr: float = clampf(r * 0.2, 0.08, 0.15)
+	var strut := MeshInstance3D.new()
+	strut.name = "Strut"
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = sr
+	cyl.bottom_radius = sr * 0.85
+	cyl.height = leg
+	cyl.radial_segments = 10
+	strut.mesh = cyl
+	strut.material_override = mat_strut
+	strut.position = Vector3(0, -leg * 0.5, 0)
+	pivot.add_child(strut)
+	var bogie := Node3D.new()
+	bogie.name = "Bogie"
+	bogie.position = Vector3(0, -leg, 0)
+	pivot.add_child(bogie)
+	var parts := MeshKit.begin()
+	var twin: bool = bool(g.get("twin", false))
+	var wx: float = r * 0.36 + 0.07 if twin else 0.0
+	# chrome slider out of the oleo, the axle and a torque link
+	MeshKit.box(parts, Vector3(sr * 1.3, 0.55, sr * 1.3), Vector3(0, 0.28, 0))
+	MeshKit.box(parts, Vector3(wx * 2.0 + 0.1, 0.11, 0.11), Vector3.ZERO)
+	MeshKit.box(parts, Vector3(0.05, 0.32, 0.05), Vector3(0, 0.22, -sr - 0.06))
+	bogie.add_child(MeshKit.mi(MeshKit.finish(parts, mat_strut), "Axle"))
+	var mat_hub := MeshKit.mat(Color(0.70, 0.71, 0.73), 0.4, 0.7)
+	for side in ([-1.0, 1.0] if twin else [0.0]):
+		var wm := MeshInstance3D.new()
+		var wc := CylinderMesh.new()
+		wc.top_radius = r
+		wc.bottom_radius = r
+		wc.height = r * 0.62
+		wc.radial_segments = 16
+		wm.mesh = wc
+		wm.material_override = mat_tyre
+		wm.rotation_degrees = Vector3(0, 0, 90)
+		wm.position = Vector3(float(side) * wx, 0, 0)
+		var hub := MeshInstance3D.new()
+		var hc := CylinderMesh.new()
+		hc.top_radius = r * 0.55
+		hc.bottom_radius = r * 0.55
+		hc.height = r * 0.64
+		hc.radial_segments = 12
+		hub.mesh = hc
+		hub.material_override = mat_hub
+		wm.add_child(hub)
+		bogie.add_child(wm)
+		out["wheels"].append({"node": wm, "r": r})
+	# a drag brace from the leg back up to the structure
+	var fold: String = g["fold"]
+	var brace := MeshKit.begin()
+	var b0 := Vector3(0, -leg * 0.55, 0)
+	var b1 := Vector3(0, -0.05, 0.3) if fold == "fwd" else Vector3(0, -0.05, -leg * 0.35)
+	FlightDeck._tube(brace, b0, b1, 0.045, 0.045, 6)
+	pivot.add_child(MeshKit.mi(MeshKit.finish(brace, mat_strut), "Brace"))
+	if fold == "in":
+		# outer face of the leg: flush under the wing once it is folded
+		var s: float = signf(float((g["pos"] as Vector3).x))
+		var ld := MeshKit.begin()
+		MeshKit.box(ld, Vector3(0.04, leg * 0.82, 0.62), Vector3(s * (sr + 0.06), -leg * 0.45, 0))
+		pivot.add_child(MeshKit.mi(MeshKit.finish(ld, mat_paint), "LegDoor"))
 
 ## Everything mounted out on a wing -- the engines and their propellers, the
 ## stores under it, the lamp on its tip -- goes on the wing, so that it goes

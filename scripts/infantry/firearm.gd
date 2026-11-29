@@ -30,7 +30,7 @@ const KIT := [
 		"side": 0.012, "sound": "shotgun", "db": 0.0, "work": "pump", "cycle": "pump",
 		"len": 0.52, "stock": 0.26, "mag_len": 0.0, "sight": 0.045, "dot": false,
 		"shells": true,
-		"grip_l": Vector3(0.0, -0.05, -0.33), "move": 0.97, "reach": 12.0},
+		"grip_l": Vector3(0.0, -0.05, -0.30), "move": 0.97, "reach": 12.0},
 	{"id": "dmr", "name": "M110 MARKSMAN", "mag": 10, "spare": 4, "cd": 0.30,
 		"auto": false, "dmg": 64.0, "muzzle": 930.0, "pellets": 1,
 		"hip": 0.034, "ads": 0.0004, "fov": 15.0, "reload": 2.9, "kick": 0.030,
@@ -152,6 +152,17 @@ const KIT := [
 		"len": 0.70, "stock": 0.0, "mag_len": 0.0, "sight": 0.12, "dot": false,
 		"box": true, "streak": true,
 		"grip_l": Vector3(0.0, 0.10, -0.20), "move": 0.80, "reach": 40.0},
+	# A flamethrower: a wand with a tank under it, fifteen metres of burning
+	# fuel that rises as it goes and lights the ground where it comes down
+	# (`Flame`). It goes round nothing and through nothing, and it is empty
+	# in six seconds.
+	{"id": "flamer", "name": "M2 FLAMETHROWER", "mag": 120, "spare": 2, "cd": 0.05,
+		"auto": true, "dmg": 0.0, "muzzle": 17.0, "pellets": 1,
+		"hip": 0.030, "ads": 0.020, "fov": 60.0, "reload": 3.6, "kick": 0.004,
+		"side": 0.004, "sound": "shotgun", "db": -6.0, "work": "bolt",
+		"len": 0.78, "stock": 0.20, "mag_len": 0.0, "sight": 0.07, "dot": false,
+		"flame": true, "foregrip": Vector3(0.0, -0.016, -0.34),
+		"grip_l": Vector3(0.0, -0.063, -0.34), "move": 0.86, "reach": 15.0},
 ]
 
 ## The loadouts a man can deploy with. Each is a starting point: the gunsmith
@@ -185,6 +196,9 @@ const CLASSES := [
 	{"id": "sniper", "name": "SNIPER", "primary": "sniper", "second": "vector",
 		"sight": "scope", "quiet": true, "grip": false, "mag": false,
 		"note": "One round, one man, a bolt in between. Something quick for when they get close."},
+	{"id": "pyro", "name": "FLAMETHROWER", "primary": "flamer", "second": "smg",
+		"sight": "irons", "quiet": false, "grip": false, "mag": false,
+		"note": "Fifteen metres of fire. Burns whoever is in front of it and the ground they stand on, round no corners."},
 	{"id": "amr", "name": "ANTI-MATERIEL", "primary": "fifty", "second": "smg",
 		"sight": "scope", "quiet": false, "grip": false, "mag": false,
 		"note": "A .50 rifle. It goes through walls, cars and whoever is standing behind them."},
@@ -242,6 +256,35 @@ static func is_shotgun(g: Dictionary) -> bool:
 ## How far a vertical fore grip hangs below the fore-end.
 const FOREGRIP_LEN := 0.085
 
+## The support hand, and a fore grip, put onto the underside of the fore-end
+## the model actually has there. The table's heights were guesses a couple of
+## centimetres under it: the grip hung below the handguard on its own, and the
+## palm under a bare one held air. Measured from the weapon's side outline
+## (see `GunModel.fore_bottom`); left alone where there is nothing to measure.
+## Returns `g`, changed in place, so it can be done twice.
+static func seat_hand(g: Dictionary) -> Dictionary:
+	if g.get("hand", false) or g.has("launcher") or not g.has("grip_l") or not g.has("id") \
+			or g.is_read_only():
+		return g
+	var gl: Vector3 = g["grip_l"]
+	if g.has("foregrip"):
+		var fg: Vector3 = g["foregrip"]
+		var fb: float = GunModel.fore_bottom(String(g["id"]), fg.z)
+		if not is_nan(fb) and absf(fb - fg.y) < 0.06:
+			# the clamp's top a little up into the handguard
+			fg.y = fb - 0.006
+			g["foregrip"] = fg
+			g["grip_l"] = Vector3(gl.x, fg.y - FOREGRIP_LEN * 0.55, gl.z)
+		return g
+	var b: float = GunModel.fore_bottom(String(g["id"]), gl.z)
+	if not is_nan(b) and absf(b + PALM_UNDER - gl.y) < 0.06:
+		g["grip_l"] = Vector3(gl.x, b + PALM_UNDER, gl.z)
+	return g
+
+## Where the hand's grip point sits over the surface its palm is under:
+## `Pilot._grip_fingers` puts the palm this far below it.
+const PALM_UNDER := 0.012
+
 ## One weapon as a particular man has it set up: the table entry with his
 ## sight, grip and magazine worked into the numbers.
 static func fitted(id: String, c: Dictionary) -> Dictionary:
@@ -295,8 +338,11 @@ static func fitted(id: String, c: Dictionary) -> Dictionary:
 		var gl: Vector3 = g.get("grip_l", Vector3(0.0, -0.05, -0.22))
 		if gl.z < -0.12 and id != "minigun":
 			var top: float = gl.y - 0.008
-			g["foregrip"] = Vector3(0.0, top, gl.z + 0.06)
-			g["grip_l"] = Vector3(0.0, top - FOREGRIP_LEN * 0.55, gl.z + 0.06)
+			# under the middle of a pump, which it is clamped to
+			var fz: float = gl.z + (-0.03 if is_shotgun(g) else 0.06)
+			g["foregrip"] = Vector3(0.0, top, fz)
+			g["grip_l"] = Vector3(0.0, top - FOREGRIP_LEN * 0.55, fz)
+	seat_hand(g)
 	if c.get("mag", false):
 		g["mag"] = int(g["mag"]) + 2 if g.get("shells", false) else int(float(g["mag"]) * 1.5)
 		g["reload"] = float(g["reload"]) * (1.0 if g.get("shells", false) else 1.14)
@@ -413,6 +459,10 @@ static func fire(world: Node, shooter: Node, team: int, g: Dictionary,
 		muzzle: Vector3, dir: Vector3, spread: float, dmg_scale := 1.0,
 		quiet := false, carrier_vel := Vector3.ZERO) -> void:
 	if world == null or not world.is_inside_tree():
+		return
+	if g.get("flame", false):
+		# not rounds: a puff of burning fuel (`Flame`)
+		Flame.spray(world, shooter, team, muzzle, dir, float(g["cd"]), true)
 		return
 	var n: int = int(g["pellets"])
 	var basis := Basis.looking_at(dir, Vector3.UP if absf(dir.y) < 0.98 else Vector3.RIGHT)

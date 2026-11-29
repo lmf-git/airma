@@ -386,6 +386,9 @@ func _process(delta: float) -> void:
 	var look_back := Input.is_action_pressed(&"look_back")
 
 	var free_b := _free_look(delta)
+	# the man in the seat is not drawn while the camera is where his eyes are
+	if subject.has_method("set_eye_view"):
+		subject.set_eye_view(mode == Mode.COCKPIT)
 
 	match mode:
 		Mode.COCKPIT:

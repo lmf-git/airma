@@ -335,6 +335,18 @@ func _fly(delta: float) -> void:
 			if whose[i] == team:
 				continue
 			var r: float = Effects.REACH_MAN if men else rads[i]
+			# through the windows of anything it passes: the crew sit well out
+			# from the middle the rest of this measures from
+			if not men and not harmless:
+				var cr: float = half_step + Effects.REACH_HIT
+				if pos[i].distance_squared_to(mid) < cr * cr:
+					var cn: Variant = nodes[i]
+					if is_instance_valid(cn) and cn != shooter and cn.has_method("crew_cross") \
+							and cn.is_alive():
+						var cc: Vector2 = cn.crew_cross(from, end)
+						if cc.x >= 0.0:
+							cn.hit_crew(int(cc.y), from.lerp(end, cc.x),
+								shooter if is_instance_valid(shooter) else null)
 			var reach: float = half_step + r
 			if pos[i].distance_squared_to(mid) > reach * reach:
 				continue
@@ -346,7 +358,12 @@ func _fly(delta: float) -> void:
 			if men:
 				r = n.hit_radius() if n.has_method("hit_radius") else 6.0
 			var np: Vector3 = n.global_position
-			if Geometry3D.get_closest_point_to_segment(np, from, end).distance_to(np) < r:
+			var cp: Vector3 = Geometry3D.get_closest_point_to_segment(np, from, end)
+			# still closing on an aircraft: it is hit at its nearest, next step,
+			# not short of it -- or a round never reached the cockpit
+			if n is Aircraft and cp.distance_squared_to(end) < 1e-6 and end == to:
+				continue
+			if cp.distance_to(np) < r:
 				if n.has_method("take_hit") and not harmless:
 					n.take_hit(dmg, shooter if is_instance_valid(shooter) else null)
 				ended_at = end
@@ -416,6 +433,10 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	var best_t := 2.0
 	var best_k := 0.0
 	var best_rotor := -1
+	# a round through a cockpit window, and whom it found there
+	var crew_node: Node = null
+	var crew_t := 2.0
+	var crew_i := -1
 	Sim.hit_scan()
 	var step_mid: Vector3 = (from + stop) * 0.5
 	var half_len: float = from.distance_to(stop) * 0.5
@@ -432,6 +453,18 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 			if whose[i] == team or pos[i].distance_squared_to(step_mid) > near:
 				continue
 			var n: Variant = nodes[i]
+			if not men and not harmless and is_instance_valid(n) and n != shooter \
+					and n.has_method("crew_cross") and n.is_alive():
+				var cc: Vector2 = n.crew_cross(from, stop)
+				if cc.x >= 0.0 and cc.x < best_t:
+					best = n
+					best_t = cc.x
+					best_k = 1.0
+					best_rotor = -1
+					crew_node = n
+					crew_t = cc.x
+					crew_i = int(cc.y)
+					continue
 			if not is_instance_valid(n) or n == shooter or _struck.has(n) \
 					or (n is Aircraft and (n as Node).is_in_group("holds")):
 				# an aircraft with a hold is hollow: it is asked below, by
@@ -449,7 +482,13 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 				var rad: float = Sim.hit_rad[i]
 				var c: Vector3 = Geometry3D.get_closest_point_to_segment(
 					n.global_position, from, stop)
-				if c.distance_to(n.global_position) < rad:
+				# Not yet, while it is still closing on an aircraft: the ball
+				# round the middle of one reaches metres past its cockpit, and
+				# taken at the end of the step the round stopped short of the
+				# canopy every time, so nobody in one could be hit.
+				var closing: bool = n is Aircraft and c.distance_squared_to(stop) < 1e-6 \
+					and cut >= 1.0
+				if c.distance_to(n.global_position) < rad and not closing:
 					k = 1.0
 					at = from.distance_to(c) / maxf(from.distance_to(stop), 0.001)
 			# a helicopter's rotors reach well past the ball round its
@@ -492,7 +531,10 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		var was_alive: bool = not best.has_method("is_alive") or best.is_alive()
 		# a rifle round does nothing to armour plate but mark the paint
 		var plate: bool = best is Tank or best is Ship
-		if best is Aircraft:
+		if best == crew_node and best_t == crew_t and crew_i >= 0:
+			# through the glass: not a hole in it, the man behind it
+			best.hit_crew(crew_i, where, shooter if is_instance_valid(shooter) else null)
+		elif best is Aircraft:
 			# A rifle round into an aeroplane is a hole, not a kill. It took
 			# the full damage it does to a man, and an airframe has the
 			# health of one: three rounds brought a jet down, and the bigger

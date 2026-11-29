@@ -18,6 +18,8 @@ var _queued := 0.0
 var _reload_mark := 0
 
 var _reload_empty := false
+## How long the hand takes to work a pump, back and forward.
+const PUMP_SPAN := 0.48
 
 var _cycle_snd := "pump"
 
@@ -67,6 +69,10 @@ func _fight(delta: float) -> void:
 		if w._throw_t >= 1.0:
 			w._throw_t = -1.0
 
+	if w._pump_t >= 0.0:
+		w._pump_t += delta / PUMP_SPAN
+		if w._pump_t >= 1.0:
+			w._pump_t = -1.0
 	# The shotgun has to be worked between shots.
 	if w._pump_in > 0.0:
 		w._pump_in -= delta
@@ -262,6 +268,10 @@ func _fight(delta: float) -> void:
 	if cyc != "":
 		_cycle_snd = cyc
 		w._pump_in = 0.24 if cyc == "pump" else 0.40
+		if cyc == "pump":
+			# the support hand runs the pump back and forward again: the
+			# sound is it reaching the back of its stroke
+			w._pump_t = 0.0
 
 ## The mortar is worked from the ground: the first pull sets it up where he
 ## stands (stand still for it), the sights button -- or a pull with nothing
@@ -447,6 +457,7 @@ func _begin_reload(g: Dictionary) -> void:
 	_reload_mark = 0
 	_reload_empty = w.ammo <= 0
 	w._pump_in = 0.0
+	w._pump_t = -1.0
 
 ## A reload is something the hands do in stages, each of which you can hear.
 func _work_reload(delta: float, g: Dictionary, trigger_edge: bool) -> void:

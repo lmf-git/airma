@@ -104,8 +104,12 @@ func _airframe() -> Node3D:
 		(g as Node3D).visible = false
 	for bay2 in spec.get("bays", []):
 		for d in (m["doors"] as Dictionary).get(bay2["id"], []):
-			(d as Node3D).rotation.z = deg_to_rad(float(bay2.get("door_angle", 0.0))) \
-				* float((d as Node).get_meta("side", 1.0))
+			if (d as Node).has_meta("axis"):
+				(d as Node3D).transform.basis = Basis((d as Node).get_meta("axis") as Vector3,
+					float((d as Node).get_meta("ang")))
+			else:
+				(d as Node3D).rotation.z = deg_to_rad(float(bay2.get("door_angle", 0.0))) \
+					* float((d as Node).get_meta("side", 1.0))
 	for k in m["stores"]:
 		(m["stores"][k] as Node3D).visible = true
 	return root

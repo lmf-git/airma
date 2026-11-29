@@ -1254,6 +1254,76 @@ var _sa_t := 0.0
 var _sa_n := 0
 var _sa_jet: Aircraft = null
 var _sa_aim := ""
+var _sa_car: Tank = null
+
+## KIT,driver: through the side window at the driver of the nearest closed
+## 4x4 (--preset=ground:veh:humvee). He should die and the vehicle stop.
+func _small_arms_driver() -> void:
+	if _sa_car == null:
+		if _sa_t < 3.0:
+			return
+		# one of its own, put down on open ground near the camera
+		var c := Tank.new()
+		c.setup(1, "humvee")
+		world.add_child(c)
+		var at: Vector3 = world.cam.global_position if is_instance_valid(world.cam) else Vector3.ZERO
+		at += Vector3(40.0, 0.0, 0.0)
+		c.global_position = Vector3(at.x, Sim.height_at(at.x, at.z) + 0.5, at.z)
+		_sa_car = c
+		_sa_car.ai = true
+		_sa_car.freeze = true
+		print("[smallarms] driver of %s" % _sa_car.kind)
+		_sa_t = 0.0
+		return
+	var g: Dictionary = Firearm.spec(_sa_kit)
+	if _sa_n < 10 and _sa_t > 0.15 and is_instance_valid(_sa_car):
+		_sa_t = 0.0
+		var cn: Node3D = _sa_car.crew[0]["node"]
+		var mark: Vector3 = cn.global_transform * FlightDeck.HEAD_AT
+		var from: Vector3 = mark - _sa_car.global_transform.basis.x * 25.0
+		Firearm.fire(world, world, 1 - int(_sa_car.team), g, from, (mark - from).normalized(), 0.0)
+		_sa_n += 1
+	elif _sa_n >= 10 and _sa_t > 2.0:
+		var ok: bool = is_instance_valid(_sa_car) and _sa_car.crew_dead and _sa_car.alive
+		print("[smallarms] driver alive=%s crew_dead=%s vehicle intact=%s -- RESULT: %s" % [
+			str(bool(_sa_car.crew[0]["alive"])) if is_instance_valid(_sa_car) else "-",
+			str(_sa_car.crew_dead) if is_instance_valid(_sa_car) else "-",
+			str(_sa_car.alive) if is_instance_valid(_sa_car) else "-", "ok" if ok else "FAILED"])
+		world.get_tree().quit()
+
+## KIT,barrel: into the nearest fuel drum of the town (--preset=cqb:foot):
+## it should go up, and set off any drum next to it.
+var _sa_drum: ExplosiveBarrel = null
+var _sa_drums0 := 0
+func _small_arms_barrel() -> void:
+	var live: Array = world.get_tree().get_nodes_in_group("barrels").filter(
+		func(b: Node) -> bool: return not (b as ExplosiveBarrel).gone)
+	if _sa_drum == null:
+		if _sa_t < 3.0:
+			return
+		if live.is_empty():
+			print("[smallarms] RESULT: FAILED -- no drums in the town")
+			world.get_tree().quit()
+			return
+		_sa_drums0 = live.size()
+		_sa_drum = live[0]
+		print("[smallarms] %d drums; shooting %s" % [live.size(), _sa_drum.name])
+		_sa_t = 0.0
+		return
+	var g: Dictionary = Firearm.spec(_sa_kit)
+	var flame: bool = g.get("flame", false)
+	if _sa_n < (90 if flame else 8) and _sa_t > (0.05 if flame else 0.15) \
+			and is_instance_valid(_sa_drum) and not _sa_drum.gone:
+		_sa_t = 0.0
+		var mark: Vector3 = _sa_drum.global_position
+		var from: Vector3 = mark + (Vector3(1.0, 6.0, 0.4) if flame else Vector3(1.5, 12.0, 0.5))
+		Firearm.fire(world, world, 0, g, from, (mark - from).normalized(), 0.0)
+		_sa_n += 1
+	elif _sa_t > 2.5:
+		var gone_n: int = _sa_drums0 - live.size()
+		print("[smallarms] after %d rounds: %d drums gone -- RESULT: %s" % [_sa_n, gone_n,
+			"ok" if gone_n >= 1 else "FAILED"])
+		world.get_tree().quit()
 
 func tick_small_arms(delta: float) -> void:
 	if _sa_kit == "" or not world.running:
@@ -1261,10 +1331,24 @@ func tick_small_arms(delta: float) -> void:
 	if _sa_aim == "" and not is_instance_valid(world.walker):
 		return
 	_sa_t += delta
+	if _sa_aim == "driver":
+		_small_arms_driver()
+		return
+	if _sa_aim == "barrel":
+		_small_arms_barrel()
+		return
 	if _sa_jet == null:
 		if _sa_t < 3.0:
 			return
-		if _sa_aim != "" and world.player is Helicopter:
+		if _sa_aim == "pilot" and is_instance_valid(world.player):
+			# KIT,pilot: through the window at whoever sits at the eye of the
+			# player's own aircraft, on the ground (--preset=takeoff:a320)
+			_sa_jet = world.player
+			# held where it is: on the takeoff preset it rolls away
+			_sa_jet.freeze = true
+			# and crewed: on the preset it waits for a pilot, with the seats empty
+			_sa_jet.set("auto", "")
+		elif _sa_aim != "" and world.player is Helicopter:
 			_sa_jet = world.player
 			if _sa_jet.has_method("set_hover_hold"):
 				_sa_jet.call("set_hover_hold", true)
@@ -1293,7 +1377,13 @@ func tick_small_arms(delta: float) -> void:
 		var mark: Vector3 = c + Vector3(randf_range(-2, 2), randf_range(-0.5, 0.5), randf_range(-4, 4))
 		var rotors: Array = (_sa_jet.spec.get("shape", {}) as Dictionary).get("rotors", [])
 		var xf: Transform3D = _sa_jet.global_transform
-		if _sa_aim == "tail" and rotors.size() > 1:
+		if _sa_aim == "pilot":
+			var cn: Node3D = _sa_jet.crew[0]["node"] if not _sa_jet.crew.is_empty() else null
+			mark = xf * (cn.transform * FlightDeck.HEAD_AT) if cn != null else xf * _sa_jet.cockpit_offset()
+			mark += Vector3(randf_range(-0.05, 0.05), randf_range(-0.05, 0.05), randf_range(-0.05, 0.05))
+			# from out on the captain's side, level with the window
+			from = mark - side * 25.0
+		elif _sa_aim == "tail" and rotors.size() > 1:
 			mark = xf * (rotors[1]["pos"] as Vector3) + Vector3(randf_range(-0.6, 0.6), randf_range(-0.6, 0.6), 0)
 			from = mark + side * 25.0
 		elif _sa_aim == "main" and not rotors.is_empty():
@@ -1315,6 +1405,13 @@ func tick_small_arms(delta: float) -> void:
 				(" main rotor %.0f tail rotor %.0f" % [float(_sa_jet.get("main_rotor_hp")),
 					float(_sa_jet.get("tail_rotor_hp"))]) if _sa_jet is Helicopter else ""])
 	elif _sa_n >= mag * 3 and _sa_t > 3.0:
+		if _sa_aim == "pilot":
+			print("[smallarms] crew alive %s, crew_dead=%s is_alive=%s health=%.1f -- RESULT: %s" % [
+				str(_sa_jet.crew.map(func(c: Dictionary) -> bool: return bool(c["alive"]))),
+				str(_sa_jet.crew_dead), str(_sa_jet.is_alive()), _sa_jet.health,
+				"ok" if not _sa_jet.crew.is_empty() and not bool(_sa_jet.crew[0]["alive"]) else "FAILED"])
+			world.get_tree().quit()
+			return
 		print("[smallarms] RESULT: %s" % ("ok" if _sa_aim != "" or (_sa_jet.alive and _sa_jet.lost.is_empty()) else "FAILED"))
 		world.get_tree().quit()
 #endregion

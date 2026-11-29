@@ -1041,17 +1041,9 @@ func _military(centre: Vector3) -> void:
 			Vector3(px, Sim.height_at(px, pz), pz)))
 	_scatter(hangar, hx, "Hangars", true)
 	_scatter(revet, rx, "Revetments", true)
-	# a strip of apron under it all
-	var st := MeshKit.begin()
-	var y := Sim.height_at(centre.x, centre.z) + 0.08
-	var a := Vector3(centre.x - 200, y, centre.z - 120)
-	var b := Vector3(centre.x + 240, y, centre.z - 120)
-	var c := Vector3(centre.x + 240, y, centre.z + 220)
-	var d := Vector3(centre.x - 200, y, centre.z + 220)
-	for v in [a, b, c, a, c, d]:
-		st.set_normal(Vector3.UP)
-		st.add_vertex(v)
-	add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.17, 0.17, 0.18), 0.95, 0.0)), "Apron"))
+	# They stand on the ground itself. A flat grey sheet was laid under them
+	# all at the height of the middle, which over rolling ground floated
+	# above it in one place and was buried in another.
 
 # ---------------------------------------------------------------- landscape
 func _farms() -> void:

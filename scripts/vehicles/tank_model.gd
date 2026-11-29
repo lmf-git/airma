@@ -279,8 +279,30 @@ func _build_light_chassis(st: SurfaceTool, body: Material, dark: Material) -> vo
 	var cab_l: float = ln * 0.40
 	var cab_h: float = ht * 0.66
 	for sx in [-1.0, 1.0]:
-		MeshKit.box(st, Vector3(0.12, cab_h, cab_l), Vector3(sx * wd * 0.44, sill + 0.22 + cab_h * 0.5, cab_z))
+		if open_top:
+			MeshKit.box(st, Vector3(0.12, cab_h, cab_l), Vector3(sx * wd * 0.44, sill + 0.22 + cab_h * 0.5, cab_z))
+		else:
+			# door below the window, the pillar behind it, the rail over it:
+			# a side you can see in through, not a solid wall
+			var wz0: float = cab_z - cab_l * 0.40
+			var wz1: float = cab_z + cab_l * 0.12
+			var base: float = sill + 0.22
+			var wy0: float = base + cab_h * 0.42
+			var wy1: float = base + cab_h * 0.92
+			var x: float = sx * wd * 0.44
+			MeshKit.box(st, Vector3(0.12, wy0 - base, cab_l), Vector3(x, (base + wy0) * 0.5, cab_z))
+			MeshKit.box(st, Vector3(0.12, base + cab_h - wy1, cab_l), Vector3(x, (wy1 + base + cab_h) * 0.5, cab_z))
+			var rear: float = cab_z + cab_l * 0.5
+			MeshKit.box(st, Vector3(0.12, wy1 - wy0, rear - wz1), Vector3(x, (wy0 + wy1) * 0.5, (wz1 + rear) * 0.5))
+			var front: float = cab_z - cab_l * 0.5
+			MeshKit.box(st, Vector3(0.12, wy1 - wy0, wz0 - front), Vector3(x, (wy0 + wy1) * 0.5, (front + wz0) * 0.5))
 	MeshKit.box(st, Vector3(wd * 0.88, cab_h, 0.12), Vector3(0, sill + 0.22 + cab_h * 0.5, cab_z + cab_l * 0.5))
+	if not open_top:
+		# the centre post between the two panes of the windscreen
+		var py0: float = sill + 0.52
+		var py1: float = sill + 0.22 + cab_h - 0.03
+		MeshKit.box(st, Vector3(0.10, py1 - py0, 0.05),
+			Vector3(0, (py0 + py1) * 0.5, cab_z - cab_l * 0.5 + 0.06 + 0.08))
 	if not open_top:
 		MeshKit.box(st, Vector3(wd * 0.90, 0.10, cab_l), Vector3(0, sill + 0.22 + cab_h, cab_z))
 		# A pillars, so the windscreen reads as glass in a frame
@@ -303,19 +325,53 @@ func _build_light_chassis(st: SurfaceTool, body: Material, dark: Material) -> vo
 				Vector3(sx * (tk * 0.7 + 0.22), deck + 0.30, zz))
 	tank.add_child(MeshKit.mi(MeshKit.finish(st, body), "Chassis"))
 
-	# glass: windscreen and door windows, dark so they read as glazing
+	# Glass: a two-piece windscreen standing between the A pillars, raked
+	# back a little, and the door windows. It was a wedge of dark glass lying
+	# on the scuttle in front of the cab, thickening from 5 to 30 cm, and you
+	# could not see in: now there is a driver behind it to see, and to shoot.
 	if not open_top:
 		var gst := MeshKit.begin()
-		var wind := PackedVector2Array([
-			Vector2(-wd * 0.40, nose_z + ln * 0.16), Vector2(wd * 0.40, nose_z + ln * 0.16),
-			Vector2(wd * 0.40, nose_z + ln * 0.29), Vector2(-wd * 0.40, nose_z + ln * 0.29)])
-		MeshKit.prism(gst, wind, Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, 1, 0),
-			PackedFloat32Array([0.05, 0.05, 0.30, 0.30]), Vector3(0, sill + 0.52, 0))
+		var fz: float = cab_z - cab_l * 0.5 + 0.06
+		var y0: float = sill + 0.52
+		var y1: float = sill + 0.22 + cab_h - 0.03
+		var rake := 0.16
+		var post := 0.05
 		for sx in [-1.0, 1.0]:
-			MeshKit.box(gst, Vector3(0.05, cab_h * 0.52, cab_l * 0.58),
-				Vector3(sx * wd * 0.45, sill + 0.28 + cab_h * 0.66, cab_z - cab_l * 0.10))
-		tank.add_child(MeshKit.mi(MeshKit.finish(gst,
-			MeshKit.mat(Color(0.07, 0.09, 0.10), 0.18, 0.5)), "Glass"))
+			var xi: float = sx * post
+			var xo: float = sx * wd * 0.40
+			var a := Vector3(xi, y0, fz)
+			var b := Vector3(xo, y0, fz)
+			var c := Vector3(xo, y1, fz + rake)
+			var d := Vector3(xi, y1, fz + rake)
+			var nrm: Vector3 = (b - a).cross(d - a).normalized()
+			if nrm.z > 0.0:
+				nrm = -nrm
+			MeshKit.quad_n(gst, a, b, c, d, nrm)
+			MeshKit.quad_n(gst, a, b, c, d, -nrm)
+			# the door window, both faces
+			var wz0: float = cab_z - cab_l * 0.40
+			var wz1: float = cab_z + cab_l * 0.12
+			var wx: float = sx * (wd * 0.44 + 0.065)
+			var wy0: float = sill + 0.22 + cab_h * 0.42
+			var wy1: float = sill + 0.22 + cab_h * 0.92
+			var p0 := Vector3(wx, wy0, wz0)
+			var p1 := Vector3(wx, wy0, wz1)
+			var p2 := Vector3(wx, wy1, wz1)
+			var p3 := Vector3(wx, wy1, wz0)
+			MeshKit.quad_n(gst, p0, p1, p2, p3, Vector3(sx, 0, 0))
+			MeshKit.quad_n(gst, p0, p1, p2, p3, Vector3(-sx, 0, 0))
+		var gm := FlightDeck.clear_glass(Color(0.20, 0.25, 0.26))
+		gm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		var gmi := MeshKit.mi(MeshKit.finish(gst, gm), "Glass")
+		gmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tank.add_child(gmi)
+		# the driver, on the left, and the commander beside him
+		for side in [-1.0, 1.0]:
+			var fig: Node3D = FlightDeck.crew_figure("aircrew", 1.0, hash(tank.kind) + int(side))
+			fig.position = Vector3(side * wd * 0.22, sill + 0.25, cab_z - cab_l * 0.05)
+			fig.visible = false
+			tank.add_child(fig)
+			tank.crew.append({"node": fig, "alive": true})
 
 	# four wheels on coils, the front pair steered
 	var tyre := MeshKit.mat(Color(0.08, 0.08, 0.09), 0.95, 0.0)

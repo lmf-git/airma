@@ -15,6 +15,12 @@ var delay := 5.0
 
 const BURN := 25.0
 const FADE := 5.0
+## How long this one burns, and whether it is a strike at all: a flamethrower
+## lights one small fire with it (`Flame`) -- no canisters going off, no
+## smoke screen, no announcement, one fire a few metres across.
+var burn := BURN
+var quiet := false
+var cell_r := CELL_R
 ## How far apart the fires are along the line, how far either side of it the
 ## second row stands, and how big a fire is.
 const STEP := 8.0
@@ -67,6 +73,9 @@ var _tick := 0.0
 var _smoke: SmokeScreen = null
 
 func _ready() -> void:
+	if quiet:
+		cell_r = 2.2
+		return
 	Sfx.play_at(get_tree().current_scene, "shot_far", from.lerp(to, 0.5), 6.0, 0.4, 6000.0)
 
 func _process(delta: float) -> void:
@@ -77,7 +86,7 @@ func _process(delta: float) -> void:
 	if not _lit:
 		return
 	var age: float = _t - delay
-	var fade: float = clampf((age - BURN) / FADE, 0.0, 1.0)
+	var fade: float = clampf((age - burn) / (FADE if not quiet else 1.5), 0.0, 1.0)
 	for c in _cells:
 		var p: GPUParticles3D = c[1]
 		if is_instance_valid(p):
@@ -87,16 +96,27 @@ func _process(delta: float) -> void:
 		var l: Variant = c[2]
 		if l != null and is_instance_valid(l):
 			l.light_energy = (1.0 - fade) * (2.2 + sin(_t * 9.0 + float(c[3])) * 0.6)
-	if age < BURN:
+	if age < burn:
 		_tick -= delta
 		if _tick <= 0.0:
 			_tick = 0.5
 			_burn(0.5)
-	if age > BURN + FADE + 1.0:
+	if age > burn + FADE + 1.0:
 		queue_free()
 
 func _ignite() -> void:
 	var world := get_tree().current_scene
+	if quiet:
+		var spot: Vector3 = from
+		spot.y = Sim.height_at(spot.x, spot.z)
+		var f := _fire()
+		f.amount = 14
+		f.emitting = true
+		add_child(f)
+		f.global_position = spot + Vector3(0, 0.3, 0)
+		f.scale = Vector3.ONE * 0.4
+		_cells.append([spot, f, null, 0.0])
+		return
 	var run: float = from.distance_to(to)
 	var dir: Vector3 = (to - from).normalized() if run > 0.5 else Vector3.FORWARD
 	var across: Vector3 = dir.cross(Vector3.UP).normalized()
@@ -157,7 +177,7 @@ func _burn(dt: float) -> void:
 			var at: Vector3 = (n as Node3D).global_position
 			for c in _cells:
 				var cp: Vector3 = c[0]
-				if Vector2(at.x - cp.x, at.z - cp.z).length() < CELL_R and absf(at.y - cp.y) < 3.0:
+				if Vector2(at.x - cp.x, at.z - cp.z).length() < cell_r and absf(at.y - cp.y) < 3.0:
 					hurt[n] = true
 					n.take_hit(DPS * dt, by)
 					if n.has_method("blind"):
