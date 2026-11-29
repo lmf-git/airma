@@ -861,6 +861,9 @@ func _drive_input(delta: float) -> void:
 	# out of the tubes from ever being followed. Same fault the ships had.
 	if not cam.current:
 		return
+	if hold != null and not gunner:
+		_hold_camera(delta)
+		return
 	if gunner:
 		var sight: Vector3 = _mantlet.global_transform * Vector3(0.55, 0.55, -0.4)
 		cam.global_position = sight
@@ -933,6 +936,13 @@ func _physics_process(delta: float) -> void:
 	var _pt := Sim.prof_at()
 	if _wrecked:
 		_keep_wreck_box()
+	if hold != null:
+		# riding in an aircraft: driven in its frame, not on its springs
+		_tick_tank_p(delta)
+		_tick_in_hold(delta)
+		Sim.prof_end(&"tank.tick", _pt)
+		return
+	_try_hold()
 	_tick_tank_p(delta)
 	if _parked:
 		if not freeze:
@@ -1175,6 +1185,8 @@ func rest_height() -> float:
 	return lift - _travel / 5.2
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	if hold != null:
+		return
 	var _pt := Sim.prof_at()
 	_forces_tank(state)
 	Sim.prof_end(&"tank.forces", _pt)
@@ -1908,6 +1920,211 @@ func hit_radius() -> float:
 
 func is_alive() -> bool:
 	return alive and not crew_dead
+
+# ------------------------------------------------------------- in a hold
+## A light vehicle driven up a transport's open ramp goes into its hold the
+## way a man walking up it does (`Walker.enter_frame`): it stops being a
+## body on springs on the ground -- there is no ground in there for its
+## wheels to find, and the ramp was never anything to them -- and becomes a
+## part of the aircraft, driven in the hold's own frame, up the ramp and
+## along the floor, carried wherever the aircraft goes, until it is driven
+## back out down the ramp.
+var hold: Node3D = null
+var hold_owner: Node = null
+var _h_speed := 0.0
+var _h_yaw := 0.0
+## Where it is on the hold floor, in the hold's frame. Kept here and written
+## to the node, never read back from it: a body's world position from the
+## physics server overwrote it when the aircraft moved under it.
+var _h_pos := Vector3.ZERO
+## How fast it is driven in there, and how quickly it gets up to it.
+const HOLD_TOP := 5.0
+const HOLD_ACCEL := 3.5
+
+## Whether it is small enough to go up a ramp at all: a patrol vehicle or a
+## quad bike, not a tank.
+func fits_hold() -> bool:
+	return vclass() == "lav"
+
+func _size() -> Vector3:
+	var ch: Dictionary = VehicleSpec.KINDS[kind].get("chassis", {})
+	return Vector3(float(ch.get("wide", 2.2)), float(ch.get("tall", 1.4)), float(ch.get("len", 4.9)))
+
+## Driving onto the foot of an open ramp, toward the hold: aboard.
+func _try_hold() -> void:
+	if not fits_hold() or not alive or not (occupied or scripted):
+		return
+	var sz: Vector3 = _size()
+	var fwd: Vector3 = -global_transform.basis.z
+	for n in get_tree().get_nodes_in_group("holds"):
+		if not is_instance_valid(n) or not n.get("ramp_open") or float(n.get("ramp_anim")) < 0.95:
+			continue
+		if (n as Node3D).global_position.distance_squared_to(global_position) > 900.0:
+			continue
+		var h: Node3D = n.hold_node()
+		if h == null:
+			continue
+		var half: Vector3 = h.get_meta("half", Vector3(2.0, 2.2, 6.0))
+		var run: float = float(h.get_meta("ramp_len", half.z * 0.62))
+		var inv := h.global_transform.affine_inverse()
+		var lp: Vector3 = inv * global_position
+		var lv: Vector3 = h.global_transform.basis.inverse() * linear_velocity
+		# its middle within half its length of the foot of the ramp, moving in
+		if lp.z > half.z + run + sz.z * 0.5 or lp.z < half.z + run - sz.z * 0.5 or lv.z > -0.3:
+			continue
+		var tilt: float = Walker._ramp_tilt(h, float(n.get("ramp_anim")))
+		var foot_y: float = -run * tan(tilt)
+		if absf(lp.y - foot_y) > 0.9:
+			continue
+		# The drawn deck follows the tail's taper to a strip at its end; a
+		# vehicle goes up it if it fits where the ramp meets the floor.
+		if absf(lp.x) + sz.x * 0.5 > _ramp_room(h, half):
+			continue
+		var lf: Vector3 = h.global_transform.basis.inverse() * fwd
+		_enter_hold(h, n, lf, lv)
+		return
+
+func _enter_hold(h: Node3D, owner_n: Node, lf: Vector3, lv: Vector3) -> void:
+	unpark()
+	_h_yaw = atan2(-lf.x, -lf.z)
+	_h_speed = lv.dot(Vector3(-sin(_h_yaw), 0.0, -cos(_h_yaw)))
+	# Static, not kinematic: a kinematic body is moved by the physics server,
+	# which put it back where it had been in the world every step while the
+	# aircraft carried it somewhere else.
+	freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+	freeze = true
+	reparent(h, true)
+	hold = h
+	hold_owner = owner_n
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_INHERIT
+	_h_pos = Vector3(position.x, 0.0, position.z)
+	_place_in_hold(_h_pos)
+	if occupied:
+		Sim.report("in the hold — drive back down the ramp to get out", Sim.Ev.INFO)
+
+## Whether, standing at `p` heading `yaw` in the hold's frame, any part of
+## its footprint is inside one of the crates bolted to the floor.
+func _hits_cargo(p: Vector3, yaw: float) -> bool:
+	if hold == null:
+		return false
+	var crates: Array = hold.get_meta("crates", [])
+	if crates.is_empty():
+		return false
+	var sz: Vector3 = _size()
+	var b := Basis(Vector3.UP, yaw)
+	for ix in [-1.0, 0.0, 1.0]:
+		for iz in [-1.0, -0.5, 0.0, 0.5, 1.0]:
+			if ix == 0.0 and absf(iz) < 0.6:
+				continue
+			var q: Vector3 = p + b * Vector3(float(ix) * sz.x * 0.5, 0.0, float(iz) * sz.z * 0.5)
+			for c in crates:
+				var at: Vector3 = c[0]
+				var cs: Vector3 = c[1]
+				if absf(q.x - at.x) < cs.x * 0.5 + 0.05 and absf(q.z - at.z) < cs.z * 0.5 + 0.05:
+					return true
+	return false
+
+## How far either side of the middle a vehicle can be on the ramp: the
+## width where it meets the floor of the hold.
+func _ramp_room(h: Node3D, half: Vector3) -> float:
+	return Walker._ramp_half(h, 0.0, half.x * 0.85) + 0.3
+
+## The floor of the hold under `z` in its frame: flat inside, then down the
+## ramp to its foot, and level beyond that.
+func _hold_floor(z: float, half: Vector3) -> float:
+	if z <= half.z:
+		return 0.0
+	var run: float = float(hold.get_meta("ramp_len", half.z * 0.62))
+	var tilt: float = Walker._ramp_tilt(hold, float(hold_owner.get("ramp_anim"))) \
+		if is_instance_valid(hold_owner) else 0.0
+	return -minf(z - half.z, run) * tan(tilt)
+
+## On the floor at `p` (hold frame), heading `_h_yaw`, pitched to the slope
+## between its axles.
+func _place_in_hold(p: Vector3) -> void:
+	var half: Vector3 = hold.get_meta("half", Vector3(2.0, 2.2, 6.0))
+	var fwd := Vector3(-sin(_h_yaw), 0.0, -cos(_h_yaw))
+	var hb: float = _wheelbase * 0.5
+	var hf: float = _hold_floor(p.z + fwd.z * hb, half)
+	var hr: float = _hold_floor(p.z - fwd.z * hb, half)
+	var pitch: float = atan2(hf - hr, _wheelbase)
+	transform = Transform3D(Basis(Vector3.UP, _h_yaw) * Basis(Vector3.RIGHT, pitch),
+		Vector3(p.x, (hf + hr) * 0.5, p.z))
+
+func _tick_in_hold(delta: float) -> void:
+	if not is_instance_valid(hold) or not is_instance_valid(hold_owner):
+		_leave_hold()
+		return
+	var half: Vector3 = hold.get_meta("half", Vector3(2.0, 2.2, 6.0))
+	var run: float = float(hold.get_meta("ramp_len", half.z * 0.62))
+	var ramp_open: bool = bool(hold_owner.get("ramp_open"))
+	var sz: Vector3 = _size()
+	var thr: float = in_throttle if (alive and not crew_dead) else 0.0
+	if in_brake or thr == 0.0:
+		_h_speed = move_toward(_h_speed, 0.0, (9.0 if in_brake else 2.5) * delta)
+	if thr != 0.0:
+		_h_speed = move_toward(_h_speed, thr * HOLD_TOP, HOLD_ACCEL * delta)
+	_h_yaw -= _h_speed * tan(in_steer * _max_steer) / maxf(_wheelbase, 0.5) * delta
+	var yaw_was: float = _h_yaw
+	var fwd := Vector3(-sin(_h_yaw), 0.0, -cos(_h_yaw))
+	var p: Vector3 = _h_pos + fwd * _h_speed * delta
+	p.y = 0.0
+	# the cargo strapped down in there: it stops where it touches
+	if _hits_cargo(p, _h_yaw):
+		p = _h_pos
+		_h_yaw = yaw_was
+		_h_speed = 0.0
+	# the walls of the hold, and the narrower ramp
+	var lim: float = half.x - sz.x * 0.5 - 0.08
+	if p.z > half.z:
+		lim = minf(lim, _ramp_room(hold, half) - sz.x * 0.5)
+	p.x = clampf(p.x, -maxf(lim, 0.0), maxf(lim, 0.0))
+	# the front bulkhead, and the ramp door if it has been shut on it
+	var z_min: float = -half.z + sz.z * 0.5
+	var z_max: float = (half.z + run + sz.z) if ramp_open else (half.z - sz.z * 0.5)
+	if p.z < z_min or p.z > z_max:
+		p.z = clampf(p.z, z_min, z_max)
+		_h_speed = 0.0
+	_h_pos = p
+	_place_in_hold(p)
+	speed = _h_speed
+	# off the foot of the ramp and moving away: back on the ground
+	if ramp_open and p.z > half.z + run + sz.z * 0.5 + 0.3 and _h_speed * fwd.z > 0.0:
+		_leave_hold()
+
+## Back into the world, on its springs, with the aircraft's speed and its own.
+func _leave_hold() -> void:
+	if hold == null:
+		return
+	var carry := Vector3.ZERO
+	if is_instance_valid(hold_owner) and "linear_velocity" in hold_owner:
+		carry = hold_owner.get("linear_velocity")
+	var fwd: Vector3 = -global_transform.basis.z
+	reparent(get_tree().current_scene, true)
+	# upright, facing the way it was
+	var yaw_w: float = atan2(-fwd.x, -fwd.z)
+	global_transform = Transform3D(Basis(Vector3.UP, yaw_w), global_position + Vector3(0, 0.05, 0))
+	hold = null
+	hold_owner = null
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_INHERIT
+	freeze = false
+	linear_velocity = carry + Vector3(fwd.x, 0.0, fwd.z).normalized() * _h_speed
+	angular_velocity = Vector3.ZERO
+	_rest_t = 0.0
+
+## Inside, the camera stays inside: behind and above it, held within the
+## walls. Eleven metres back, as outside, put it through the fuselage.
+func _hold_camera(delta: float) -> void:
+	var half: Vector3 = hold.get_meta("half", Vector3(2.0, 2.2, 6.0))
+	var back := Vector3(sin(_h_yaw), 0.0, cos(_h_yaw))
+	var lp: Vector3 = _h_pos + back * 3.6 + Vector3(0, 1.9, 0)
+	lp.x = clampf(lp.x, -half.x + 0.3, half.x - 0.3)
+	lp.y = minf(lp.y, half.y - 0.3)
+	lp.z = clampf(lp.z, -half.z + 0.3, half.z + float(hold.get_meta("ramp_len", half.z * 0.62)))
+	var want: Vector3 = hold.global_transform * lp
+	cam.global_position = cam.global_position.lerp(want, clampf(delta * 8.0, 0, 1))
+	cam.look_at(hold.global_transform * (_h_pos + Vector3(0, 0.8, 0)), hold.global_transform.basis.y)
+	cam.fov = lerpf(cam.fov, 72.0, clampf(delta * 6.0, 0, 1))
 
 # ------------------------------------------------------------------ crew
 ## Whoever is driving it, seen through its windows: {node, alive}. Built by

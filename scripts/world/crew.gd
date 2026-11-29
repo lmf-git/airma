@@ -14,6 +14,11 @@ var _board_t := 0.0
 var _board_from := Vector3.ZERO
 var _board_ladder := Vector3.ZERO
 var _board_seat := Vector3.ZERO
+## Up a stair truck and along the cabin, for an airliner: points to walk
+## through in turn, and how far along them he is.
+var _board_path: Array = []
+var _board_walked := 0.0
+const BOARD_PACE := 1.7
 
 func _init(w: World) -> void:
 	world = w
@@ -50,6 +55,28 @@ func begin_boarding(from_ladder := false) -> void:
 	# his feet and his hips sit 0.92 above it, so measuring from the eye put him
 	# on top of the fuselage rather than down in the tub.
 	_board_seat = world.player.to_global(world.player.seat_offset() - Vector3(0, 0.92, 0))
+	# An airliner has no ladder: he walks to the foot of the stairs, up them,
+	# in at the door and forward along the aisle to the flight deck.
+	_board_path = []
+	_board_walked = 0.0
+	var sp: Dictionary = world.player.stairs_points() if world.player.has_method("stairs_points") else {}
+	if not sp.is_empty() and not hooded:
+		var foot: Vector3 = sp["foot"]
+		var top: Vector3 = sp["top"]
+		var jl: Node3D = world.player
+		var top_l: Vector3 = jl.to_local(top)
+		var seat_l: Vector3 = jl.to_local(_board_seat)
+		var out_dir: Vector3 = (foot - top) * Vector3(1, 0, 1)
+		out_dir = out_dir.normalized() if out_dir.length() > 0.1 else Vector3.RIGHT
+		foot.y = Sim.height_at(foot.x, foot.z)
+		var start: Vector3 = foot + out_dir * 14.0 + Vector3(0, 0, 6.0)
+		start.y = Sim.height_at(start.x, start.z)
+		_board_path = [start, foot, top,
+			jl.to_global(Vector3(0.0, top_l.y, top_l.z)),
+			jl.to_global(Vector3(0.0, top_l.y, seat_l.z + 0.9)),
+			jl.to_global(Vector3(seat_l.x, top_l.y, seat_l.z + 0.45))]
+		_board_from = start
+		_board_ladder = foot
 	world.pilot = Pilot.new()
 	world.pilot.build()
 	world.add_child(world.pilot)
@@ -83,6 +110,9 @@ func tick_boarding(delta: float) -> void:
 	_board_t += delta
 	var t := _board_t
 	var jet := world.player.global_position
+	if not _board_path.is_empty():
+		_tick_stair_walk(delta, t, jet)
+		return
 	if t < 5.0:                                   # walk out
 		var f := clampf(t / 5.0, 0.0, 1.0)
 		var p := _board_from.lerp(_board_ladder, f)
@@ -123,6 +153,71 @@ func tick_boarding(delta: float) -> void:
 	var centre := jet + Vector3(0, 1.2, 0)
 	world.board_cam.look_at(centre.lerp(focus, 0.5 * (1.0 - f2)), Vector3.UP)
 
+## The airliner's walk: along `_board_path`, then down into the seat.
+func _tick_stair_walk(delta: float, t: float, jet: Vector3) -> void:
+	var total := 0.0
+	for i in range(1, _board_path.size()):
+		total += (_board_path[i] as Vector3).distance_to(_board_path[i - 1])
+	_board_walked = minf(_board_walked + delta * BOARD_PACE, total)
+	var left: float = _board_walked
+	var p: Vector3 = _board_path[_board_path.size() - 1]
+	var ahead: Vector3 = p
+	for i in range(1, _board_path.size()):
+		var a: Vector3 = _board_path[i - 1]
+		var b: Vector3 = _board_path[i]
+		var d: float = a.distance_to(b)
+		if left <= d:
+			p = a.lerp(b, left / maxf(d, 0.001))
+			ahead = b
+			break
+		left -= d
+	# on the ground the ground's height; up the stairs and inside, the line's
+	if _board_walked < (_board_path[0] as Vector3).distance_to(_board_path[1]):
+		p.y = Sim.height_at(p.x, p.z)
+	var walking: bool = _board_walked < total - 0.01
+	if walking:
+		world.pilot.global_position = p
+		var flat := Vector3(ahead.x, p.y, ahead.z)
+		if flat.distance_to(p) > 0.05:
+			var want: float = atan2(-(flat.x - p.x), -(flat.z - p.z))
+			world.pilot.rotation.y = lerp_angle(world.pilot.rotation.y, want, 1.0 - exp(-delta * 8.0))
+		# the same stepping, and the same feet on the treads, as a man walking
+		# it himself; inside, his feet on the cabin floor, not the runway
+		var pil: Pilot = world.pilot
+		var jet_n: Node = world.player
+		pil.in_move = Vector2(0.0, BOARD_PACE)
+		pil.in_foot_ik = true
+		pil.floor_fn = func(at: Vector3) -> float:
+			var y: float = jet_n.stair_tread(at) if is_instance_valid(jet_n) else NAN
+			if is_nan(y) and pil.global_position.y > Sim.height_at(at.x, at.z) + 0.6:
+				return pil.global_position.y
+			return y
+		pil.animate(delta)
+		_board_seat_t = t
+	else:
+		world.pilot.hips.position = Vector3(0.0, Pilot.HIP_Y, 0.0)
+		var f := clampf((t - _board_seat_t) / 1.4, 0.0, 1.0)
+		world.pilot.global_position = p.lerp(_board_seat, f)
+		world.pilot.rotation.y = lerp_angle(world.pilot.rotation.y, world.player.rotation.y, f)
+		world.pilot.pose_seated()
+		if t - _board_seat_t > 2.2:
+			end_boarding()
+			return
+	# camera: off the stairs side, pulling in as he climbs
+	var reach: float = maxf(float(world.player.spec["span"]), 14.0)
+	var f2: float = clampf(_board_walked / maxf(total, 1.0), 0.0, 1.0)
+	var side: Vector3 = ((_board_path[1] as Vector3) - (_board_path[2] as Vector3)) * Vector3(1, 0, 1)
+	side = side.normalized() if side.length() > 0.1 else Vector3.RIGHT
+	var fwd: Vector3 = -world.player.global_transform.basis.z
+	var focus: Vector3 = world.pilot.global_position + Vector3(0, 1.0, 0)
+	var dist: float = lerpf(reach * 0.75, reach * 0.35, f2)
+	world.board_cam.global_position = focus + side * dist + fwd * dist * 0.6 \
+		+ Vector3(0, lerpf(reach * 0.18, reach * 0.10, f2), 0)
+	var centre := jet + Vector3(0, 2.0, 0)
+	world.board_cam.look_at(centre.lerp(focus, 0.7), Vector3.UP)
+
+var _board_seat_t := 0.0
+
 ## `thrown` puts the man in the air with that velocity and a canopy over him,
 ## which is what an ejection is. Left at zero he is simply stood on the ground.
 func spawn_walker(at: Vector3, thrown := Vector3.ZERO) -> void:
@@ -146,6 +241,7 @@ func spawn_walker(at: Vector3, thrown := Vector3.ZERO) -> void:
 		world.walker.set_chute(true)
 	world.walker.yaw = deg_to_rad(90.0)
 	world.walker.board_requested.connect(board)
+	world.walker.seat_requested.connect(take_seat)
 	world.walker.died.connect(on_walker_died)
 	world.walker.station_requested.connect(take_hold_station)
 	world.walker.activate()
@@ -389,6 +485,16 @@ func leave_tank() -> void:
 	if not is_instance_valid(world.tank):
 		return
 	var out: Vector3 = world.tank.global_transform * Vector3(-3.4, 0.5, 0.0)
+	# Off a vehicle riding in a hold: beside it, on the floor of the hold,
+	# and aboard -- not out through the side of the fuselage onto nothing.
+	var in_hold: Node3D = world.tank.hold
+	var hold_owner: Node = world.tank.hold_owner
+	if in_hold != null:
+		var half: Vector3 = in_hold.get_meta("half", Vector3(2.0, 2.2, 6.0))
+		var lp: Vector3 = in_hold.global_transform.affine_inverse() * world.tank.global_position
+		var side: float = -1.0 if lp.x >= 0.0 else 1.0
+		var lx: float = clampf(lp.x + side * 1.1, -half.x + 0.4, half.x - 0.4)
+		out = in_hold.global_transform * Vector3(lx, 0.05, minf(lp.z, half.z - 0.5))
 	world.tank.mount(false)
 	world.tank.in_throttle = 0.0
 	world.tank.in_steer = 0.0
@@ -402,6 +508,8 @@ func leave_tank() -> void:
 	world.map.tank = null
 	world.tank = null
 	spawn_walker(out)
+	if in_hold != null and is_instance_valid(world.walker):
+		world.walker.enter_frame(in_hold, hold_owner)
 
 func on_walker_died(where: Vector3) -> void:
 	var fight := world.cqb
@@ -501,6 +609,9 @@ func board(jet: Node) -> void:
 	_put_away_walker()
 	world.player = jet as Aircraft
 	world.player.active = true
+	if "unattended" in world.player:
+		world.player.set("unattended", false)
+	world.parked.erase(world.player)
 	world.player.remove_from_group("boardable")
 	# into another aeroplane on the line: that is what the others now see
 	if world.net != null and world.net.active:
@@ -523,22 +634,51 @@ func on_player_died(_w: Node) -> void:
 	Sim.report("you were shot down", Sim.Ev.BAD)
 
 ## Leave the jet: only with the wheels stopped and the throttle closed.
+## From inside the aircraft, at its helm: into the seat with no walk out and
+## climb up -- he is already there.
+func take_seat(jet: Node) -> void:
+	if not is_instance_valid(jet) or not (jet is Aircraft) or jet.is_in_group("remote"):
+		return
+	var was: bool = world.skip_board
+	world.skip_board = true
+	board(jet)
+	world.skip_board = was
+
 func try_dismount() -> void:
 	if not is_instance_valid(world.player) or world.on_foot or world.boarding:
 		return
-	if not world.player.on_ground or world.player.linear_velocity.length() > 1.5 or world.player.throttle > 0.02:
+	# Something with an inside -- a transport, an airliner -- can be got up
+	# out of at any time: the autopilot holds it while you walk about.
+	var walkable: bool = world.player.has_method("interior") and world.player.interior() != null
+	var moving: bool = not world.player.on_ground or world.player.linear_velocity.length() > 1.5
+	if not walkable and (moving or world.player.throttle > 0.02):
 		if is_instance_valid(world.player):
 			world.player.say("stop the jet and close the throttle first")
 		return
 	world.player.active = false
-	world.player.set_canopy(true)
+	if "unattended" in world.player:
+		world.player.set("unattended", moving)
+	if moving:
+		# holding the height it is at, whatever was set before
+		world.player.ap_mode = ""
+		world.player.set_autopilot("hold")
+		world.player.say("up out of the seat — autopilot holding the height")
+	else:
+		world.player.set_canopy(true)
 	world.player.add_to_group("boardable")
-	if not world.parked.has(world.player):
+	if not moving and not world.parked.has(world.player):
 		world.parked.append(world.player)
 	var out: Vector3 = world.player.to_global(world.player.ladder_offset() + Vector3(-1.6, 0, 0))
+	# Out of the seat of something with an inside to it: up, and standing
+	# behind the seat on its flight deck, not out on the apron.
+	var inside: Node3D = world.player.interior()
 	# U is getting out and getting in. The press that got him out was still
 	# latched as "interact", and the man stood beside the aircraft read it on
 	# his first step and climbed straight back in: the boarding sequence again,
 	# every time.
 	Sim.block_until_released([&"interact"])
 	spawn_walker(out)
+	if inside != null and is_instance_valid(world.walker):
+		world.walker.enter_frame(inside, world.player)
+		world.walker.position = inside.get_meta("helm") as Vector3
+		world.walker.yaw = 0.0

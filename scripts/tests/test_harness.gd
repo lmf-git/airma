@@ -115,6 +115,7 @@ func tick_after_input(delta: float) -> void:
 ## After boarding and the landing watch. True ends the frame.
 func tick_after_flight(delta: float) -> bool:
 	dev_options.tick_dump(delta)
+	dev_options.tick_board_walk(delta)
 	dev_options.tick_net_log(delta)
 	weapon_tests.tick_wtest(delta)
 	planet_tests.tick_fps_log(delta)

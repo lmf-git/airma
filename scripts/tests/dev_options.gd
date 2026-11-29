@@ -95,6 +95,17 @@ func parse_arg(a: String) -> bool:
 		var av := a.substr(5).split(",")
 		if av.size() == 3:
 			world.start_at = Vector3(float(av[0]), float(av[1]), float(av[2]))
+	elif a == "--standup":
+		_su_on = true
+	elif a == "--boardwalk":
+		_bw_on = true
+	elif a.begins_with("--standupshot="):
+		_su_on = true
+		_su_shot = a.substr(14)
+	elif a == "--interiortest":
+		_it_on = true
+	elif a == "--quadhold":
+		_qh_on = true
 	elif a == "--flametest":
 		_fl_test = true
 	elif a.begins_with("--smallarms"):
@@ -184,6 +195,54 @@ func tick_shot() -> void:
 
 #region --dump=
 var _dump_t := 0.0
+
+#region --boardwalk
+## The walk out to an airliner: up its stair truck rather than through it.
+## Each frame the man is on the stairs' run, how far he is off the line from
+## their foot to their top -- above it is fine (he is on a tread), below is
+## through them.
+var _bw_on := false
+var _bw_t := 0.0
+var _bw_seen := false
+var _bw_worst := 0.0
+var _bw_top_y := -INF
+var _bw_on_stairs := 0
+
+func tick_board_walk(delta: float) -> void:
+	if not _bw_on:
+		return
+	_bw_t += delta
+	if world.boarding and is_instance_valid(world.pilot) and is_instance_valid(world.player):
+		_bw_seen = true
+		var sp: Dictionary = world.player.stairs_points()
+		if sp.is_empty():
+			print("[boardwalk] RESULT: FAILED -- this aircraft has no stairs")
+			world.get_tree().quit()
+			_bw_on = false
+			return
+		var foot: Vector3 = sp["foot"]
+		var top: Vector3 = sp["top"]
+		var p: Vector3 = world.pilot.global_position
+		var run := Vector2(top.x - foot.x, top.z - foot.z)
+		var along: float = Vector2(p.x - foot.x, p.z - foot.z).dot(run) / run.length_squared()
+		var off: float = absf(Vector2(p.x - foot.x, p.z - foot.z).cross(run.normalized()))
+		if along > 0.1 and along < 0.9 and off < 1.0:
+			_bw_on_stairs += 1
+			var shot: String = OS.get_environment("BW_SHOT")
+			if shot != "" and (_bw_on_stairs == 40 or _bw_on_stairs == 150):
+				world.get_viewport().get_texture().get_image().save_png(shot + "/bw_%d.png" % _bw_on_stairs)
+			var line_y: float = lerpf(Sim.height_at(foot.x, foot.z), top.y, along)
+			_bw_worst = minf(_bw_worst, p.y - line_y)
+		_bw_top_y = maxf(_bw_top_y, p.y - Sim.height_at(p.x, p.z))
+	elif _bw_seen or _bw_t > 60.0:
+		_bw_on = false
+		var seated: bool = is_instance_valid(world.player) and not world.on_foot
+		print("[boardwalk] %d frames on the stairs, at worst %.2f m under their line; highest %.2f m up; in the seat=%s after %.1f s" % [
+			_bw_on_stairs, -_bw_worst, _bw_top_y, str(seated), _bw_t])
+		var ok: bool = _bw_seen and _bw_on_stairs > 30 and _bw_worst > -0.15 and seated
+		print("[boardwalk] RESULT: %s" % ("ok" if ok else "FAILED"))
+		world.get_tree().quit()
+#endregion
 
 func tick_dump(delta: float) -> void:
 	if world._dump > 0 and is_instance_valid(world.player):
@@ -1362,7 +1421,532 @@ func _flame_test(delta: float) -> void:
 			rad_to_deg(asin(clampf(fwd.y, -1.0, 1.0))), "ok" if off < 6.0 else "FAILED"])
 	world.get_tree().quit()
 
+## --quadhold (preset ramp:c130): a quad bike driven up the open ramp of the
+## parked transport into its hold (`Tank._try_hold`), carried when the
+## aircraft moves, and driven back down the ramp onto the ground.
+var _qh_on := false
+var _qh_t := 0.0
+var _qh_phase := ""
+var _qh_jet: Aircraft = null
+var _qh_quad: Tank = null
+var _qh_local := Vector3.ZERO
+var _qh_log: Array = []
+var _qh_out := false
+var _qh_quit := -1.0
+func _quad_hold(delta: float) -> void:
+	if _qh_quit >= 0.0:
+		_qh_quit -= delta
+		_qh_watch(delta)
+		if _qh_quit < 0.0:
+			world.get_tree().quit()
+		return
+	if not _qh_on or not world.running:
+		return
+	_qh_t += delta
+	_qh_watch(delta)
+	match _qh_phase:
+		"":
+			if _qh_t < 3.0:
+				return
+			for j in world.parked:
+				if is_instance_valid(j) and j is Aircraft and (j as Aircraft).has_hold():
+					_qh_jet = j
+			if _qh_jet == null and is_instance_valid(world.player) and world.player.has_hold():
+				_qh_jet = world.player
+			if _qh_jet == null:
+				_qh_end("FAILED -- no transport with a hold")
+				return
+			if not _qh_jet.ramp_open:
+				_qh_jet.toggle_ramp()
+			_qh_phase = "ramp"
+			_qh_t = 0.0
+		"ramp":
+			if float(_qh_jet.ramp_anim) < 0.99:
+				if _qh_t > 12.0:
+					_qh_end("FAILED -- ramp never came down")
+				return
+			var h: Node3D = _qh_jet.hold_node()
+			var half: Vector3 = h.get_meta("half")
+			var run: float = float(h.get_meta("ramp_len", half.z * 0.62))
+			# on the ground ten metres behind the foot of the ramp, nose to it
+			var at: Vector3 = h.global_transform * Vector3(0.6, 0.0, half.z + run + 10.0)
+			var hb: Basis = h.global_transform.basis
+			var hfwd: Vector3 = -hb.z
+			var yaw: float = atan2(-hfwd.x, -hfwd.z)
+			var q := Tank.new()
+			q.setup(0, "quad")
+			world.add_child(q)
+			q.global_transform = Transform3D(Basis(Vector3.UP, yaw + 0.15),
+				Vector3(at.x, Sim.height_at(at.x, at.z) + 0.4, at.z))
+			q.occupied = true
+			q.scripted = true
+			_qh_quad = q
+			print("[quadhold] %s, ramp down; hold %.1f x %.1f m, quad %.1f m wide, %.1f m to the ramp" % [
+				_qh_jet.spec["name"], half.x * 2.0, half.z * 2.0, q._size().x, 10.0])
+			_qh_phase = "drive_in"
+			_qh_t = 0.0
+		"drive_in":
+			var q: Tank = _qh_quad
+			var h: Node3D = _qh_jet.hold_node()
+			if q.hold == null:
+				# steer for the middle of the ramp, then the middle of the hold
+				var target: Vector3 = h.global_transform * Vector3(0.0, 0.0, 0.0)
+				var to: Vector3 = (target - q.global_position)
+				to.y = 0.0
+				var fwd: Vector3 = -q.global_transform.basis.z
+				fwd.y = 0.0
+				var cr: float = fwd.normalized().cross(to.normalized()).y
+				q.in_steer = clampf(-cr * 3.0, -1.0, 1.0)
+				q.in_throttle = 0.45
+				if _qh_t > 25.0:
+					_qh_end("FAILED -- never got aboard (at %s in the hold's frame)" % str(
+						(h.global_transform.affine_inverse() * q.global_position).snapped(Vector3.ONE * 0.1)))
+				return
+			if _qh_log.is_empty():
+				_qh_log.append("aboard after %.1f s" % _qh_t)
+			var lp: Vector3 = q.position
+			q.in_steer = _qh_lane(q, true)
+			# as far forward as the cargo lets it: the crates on the right start
+			# a metre and a half ahead of the middle
+			if lp.z > 1.4:
+				q.in_throttle = 0.4
+				if _qh_t > 40.0:
+					_qh_end("FAILED -- stuck on the way in at z %.1f" % lp.z)
+				return
+			q.in_throttle = 0.0
+			q.in_brake = true
+			if absf(q._h_speed) > 0.05:
+				return
+			q.in_brake = false
+			_qh_local = q.position
+			_qh_log.append("parked in the hold at %s, %.2f m off the floor" % [
+				str(lp.snapped(Vector3.ONE * 0.01)), lp.y])
+			# the crates in there are solid to it, and where it is is clear
+			var crates: Array = h.get_meta("crates", [])
+			if not crates.is_empty():
+				var c0: Vector3 = crates[0][0]
+				_qh_log.append("cargo: into a crate blocked=%s, where it is parked blocked=%s" % [
+					str(q._hits_cargo(Vector3(c0.x, 0, c0.z + 0.9), 0.0)), str(q._hits_cargo(lp, q._h_yaw))])
+				if not q._hits_cargo(Vector3(c0.x, 0, c0.z + 0.9), 0.0) or q._hits_cargo(lp, q._h_yaw):
+					_qh_end("FAILED -- the cargo is not solid to it, or it is parked in a crate")
+					return
+			# and the aircraft goes somewhere, with the quad in it
+			var was: Vector3 = q.global_position
+			# Moved at the same height over the ground where it lands: moved
+			# at the same height in the world, on a slope it was put into the
+			# hillside and blew up, taking the hold and the quad with it.
+			var from_p: Vector3 = _qh_jet.global_position
+			var to_p: Vector3 = from_p + Vector3(30.0, 0.0, -20.0)
+			to_p.y += Sim.height_at(to_p.x, to_p.z) - Sim.height_at(from_p.x, from_p.z)
+			_qh_jet.global_transform = Transform3D(
+				_qh_jet.global_transform.basis.rotated(Vector3.UP, 0.4), to_p)
+			_qh_jet.linear_velocity = Vector3.ZERO
+			_qh_jet.angular_velocity = Vector3.ZERO
+			_qh_phase = "carried"
+			_qh_t = 0.0
+			_qh_log.append("aircraft moved 36 m and turned 23 deg; quad was at %s" % str(was.round()))
+		"carried":
+			if _qh_t < 1.0:
+				return
+			var q: Tank = _qh_quad
+			var h: Node3D = _qh_jet.hold_node()
+			var drift: float = q.position.distance_to(_qh_local)
+			var want: Vector3 = h.global_transform * _qh_local
+			_qh_log.append("carried: %.2f m from where it was parked in the hold, %.2f m from where the hold now has it; aircraft intact=%s" % [
+				drift, q.global_position.distance_to(want), str(_qh_jet.alive)])
+			if not _qh_jet.alive:
+				_qh_end("FAILED -- the aircraft was wrecked moving it")
+				return
+			if drift > 0.3 or q.global_position.distance_to(want) > 0.3:
+				_qh_end("FAILED -- not carried with the aircraft")
+				return
+			_qh_phase = "drive_out"
+			_qh_t = 0.0
+		"drive_out":
+			var q: Tank = _qh_quad
+			if q.hold != null:
+				q.in_throttle = -0.45
+				q.in_steer = _qh_lane(q, false)
+				if _qh_t > 30.0:
+					_qh_end("FAILED -- never got back out (z %.1f)" % q.position.z)
+				return
+			if not _qh_out:
+				_qh_out = true
+				_qh_log.append("off the ramp after %.1f s" % _qh_t)
+				q.in_throttle = 0.0
+				q.in_brake = true
+				_qh_t = 0.0
+				return
+			if _qh_t < 3.0:
+				return
+			var g: float = Sim.height_at(q.global_position.x, q.global_position.z)
+			var h2: Node3D = _qh_jet.hold_node()
+			var lz: float = (h2.global_transform.affine_inverse() * q.global_position).z
+			var on: bool = absf(q.global_position.y - g) < 0.6 and not q.freeze
+			_qh_log.append("on the ground: %.2f m above it, %.1f m behind the hold, frozen=%s" % [
+				q.global_position.y - g, lz, str(q.freeze)])
+			_qh_end("ok" if on else "FAILED -- not back on the ground")
+
+## Down the middle of the channel the crates leave, going forward or back:
+## heading toward the lane line, and the lane line closing on the middle.
+const QH_LANE := -0.10
+func _qh_lane(q: Tank, forward: bool) -> float:
+	var off: float = q._h_pos.x - QH_LANE
+	var yaw: float = wrapf(q._h_yaw, -PI, PI)
+	# going forward a positive heading carries it to -x; backing, to +x
+	var want: float = clampf(off * 0.9, -0.35, 0.35) * (1.0 if forward else -1.0)
+	# a positive steer turns the heading down going forward, up going back
+	var st: float = (yaw - want) * 3.0 if forward else (want - yaw) * 3.0
+	return clampf(st, -1.0, 1.0)
+
+func _qh_end(result: String) -> void:
+	for l in _qh_log:
+		print("[quadhold] " + String(l))
+	print("[quadhold] RESULT: " + result)
+	_qh_on = false
+	# in a window, a moment to see where it finished
+	_qh_quit = 0.0 if DisplayServer.get_name() == "headless" else 3.0
+	if _qh_quit <= 0.0:
+		world.get_tree().quit()
+
+## Someone watching: the view follows the quad, behind it outside and inside
+## the hold as a driver's would.
+func _qh_watch(delta: float) -> void:
+	var q: Tank = _qh_quad
+	if q == null or not is_instance_valid(q) or not is_instance_valid(q.cam):
+		return
+	q.cam.current = true
+	if q.hold != null:
+		q._hold_camera(delta)
+		return
+	var fwd: Vector3 = -q.global_transform.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	var want: Vector3 = q.global_position - fwd * 6.5 + Vector3(0, 2.6, 0) + q.global_transform.basis.x * 2.0
+	q.cam.global_position = q.cam.global_position.lerp(want, clampf(delta * 4.0, 0.0, 1.0)) \
+		if q.cam.global_position.distance_to(want) < 30.0 else want
+	q.cam.look_at(q.global_position + Vector3(0, 0.8, 0), Vector3.UP)
+
+## --interiortest (preset ramp:c130 / ramp:c17 / ramp:a320): a man walking
+## about inside -- up to the flight deck, into the seat at the helm, out of
+## it again and back -- with the real movement keys.
+var _it_on := false
+var _it_t := 0.0
+var _it_step := 0
+var _it_jet: Aircraft = null
+var _it_path: Array = []
+var _it_log: Array = []
+var _it_frame: Node3D = null
+
+func _interior_test(delta: float) -> void:
+	if not _it_on or not world.running:
+		return
+	_it_t += delta
+	match _it_step:
+		0:
+			if _it_t < 3.0:
+				return
+			for j in world.parked:
+				if is_instance_valid(j) and j is Aircraft and (j as Aircraft).interior() != null:
+					_it_jet = j
+			if _it_jet == null:
+				_it_end("FAILED -- no aircraft with an inside on the ramp")
+				return
+			var w: Walker = world.walker
+			if not is_instance_valid(w):
+				_it_end("FAILED -- nobody on foot")
+				return
+			if _it_jet.has_method("stairs_info") and not _it_jet.stairs_info().is_empty():
+				# an airliner: up the stair truck from the ground
+				var si: Dictionary = _it_jet.stairs_info()
+				var foot: Vector3 = si["foot"]
+				var top: Vector3 = si["top"]
+				var away: Vector3 = Vector3(foot.x - top.x, 0.0, foot.z - top.z).normalized()
+				var st: Vector3 = foot + away * 1.5
+				w.global_position = Vector3(st.x, Sim.height_at(st.x, st.z) + 0.05, st.z)
+				# then along the galley to the cockpit door and through it
+				var cab: Node3D = si["frame"]
+				var ex: Dictionary = cab.get_meta("exit")
+				var dzm: float = (float(ex["z0"]) + float(ex["z1"])) * 0.5
+				var doorway: Dictionary = (cab.get_meta("walk") as Array)[1]
+				_it_path = [["world", top + (top - foot).normalized() * 0.5],
+					["frame", Vector3(0.0, 0.0, dzm)],
+					["frame", Vector3(0.0, 0.0, float(doorway["z0"]) - 0.1)]]
+				_it_log.append("%s: stair truck at the door, %.1f m up" % [_it_jet.spec["name"], top.y - foot.y])
+			else:
+				var h: Node3D = _it_jet.interior()
+				var half: Vector3 = h.get_meta("half")
+				var walk: Array = h.get_meta("walk")
+				var stairs: Dictionary = walk[1]
+				var sx: float = (float(stairs["x0"]) + float(stairs["x1"])) * 0.5
+				w.enter_frame(h, _it_jet)
+				w.position = Vector3(sx, 0.0, float(stairs["z1"]) + 1.0)
+				var dfl: float = float(stairs["y0"])
+				_it_path = [["frame", Vector3(sx, 0.0, float(stairs["z1"]) - 0.2)],
+					["frame", Vector3(sx, dfl, -half.z - 0.9)]]
+				_it_log.append("%s: in the hold, the deck %.2f m up a %.1f m stair" % [
+					_it_jet.spec["name"], dfl, float(stairs["z1"]) - float(stairs["z0"])])
+			_it_step = 1
+			_it_t = 0.0
+		1:
+			# along the path, then to the helm and into the seat
+			var w: Walker = world.walker
+			if _it_path.is_empty():
+				var h: Node3D = w.frame
+				if h == null or not h.has_meta("helm"):
+					_it_end("FAILED -- not inside anything at the end of the path")
+					return
+				var helm: Vector3 = h.get_meta("helm")
+				if w.position.distance_to(helm) > 0.5:
+					if not _it_walk(w, helm, true) or _it_t > 40.0:
+						_it_end("FAILED -- could not reach the helm (at %s, helm %s)" % [
+							str(w.position.snapped(Vector3.ONE * 0.01)), str(helm)])
+					return
+				_it_stop()
+				_it_log.append("at the helm after %.1f s, %.2f m above the floor of the frame" % [_it_t, w.position.y])
+				var roof: float = FlightDeck.roof_at(h, w.position)
+				var eye_l: float = (h.global_transform.affine_inverse() * w.body.eye_pos()).y
+				_it_log.append("headroom at the helm %.2f m: stooping %.2f, eye %.2f m up, %.2f m under the roof" % [
+					roof - w.position.y, w.body.in_stoop, eye_l - w.position.y, roof - eye_l])
+				_it_frame = h
+				_it_tap(&"interact")
+				_it_step = 2
+				_it_t = 0.0
+				return
+			var leg: Array = _it_path[0]
+			var inside: bool = leg[0] == "frame"
+			if inside and w.frame == null:
+				if _it_t > 30.0:
+					_it_end("FAILED -- never got inside")
+				return
+			var target: Vector3 = leg[1]
+			var here: Vector3 = w.position if inside else w.global_position
+			if Vector2(here.x - target.x, here.z - target.z).length() < 0.4 or (not inside and w.frame != null):
+				if not inside and w.frame != null:
+					_it_log.append("off the stairs into the %s after %.1f s" % [w.frame.name, _it_t])
+					var own: Node = w.frame_owner
+					if is_instance_valid(own) and own.has_method("has_cabin_door") and own.has_cabin_door():
+						var hf: Vector3 = w.frame.get_meta("half")
+						var ex: Dictionary = w.frame.get_meta("exit")
+						var out_p := Vector3(-hf.x - 0.3, 0.0, (float(ex["z0"]) + float(ex["z1"])) * 0.5)
+						var open_ok: bool = w._frame_floor(out_p, 0.0) != -INF
+						own.toggle_cabin_door()
+						var shut_blocks: bool = not own.cabin_door_open and w._frame_floor(out_p, 0.0) == -INF
+						own.toggle_cabin_door()
+						var reopened: bool = own.cabin_door_open and w._frame_floor(out_p, 0.0) != -INF
+						_it_log.append("door: open lets him out=%s, shut stops him=%s, opens again=%s" % [
+							str(open_ok), str(shut_blocks), str(reopened)])
+				elif inside:
+					_it_log.append("at %s, %.2f m up, stooping %.2f" % [str(target), here.y, w.body.in_stoop])
+				_it_path.pop_front()
+				return
+			if not _it_walk(w, target, inside) or _it_t > 40.0:
+				_it_end("FAILED -- stuck on the way to %s (at %s, y %.2f)" % [str(target),
+					str(here.snapped(Vector3.ONE * 0.01)), here.y])
+		2:
+			if _it_t < 1.5:
+				return
+			var seated: bool = world.player == _it_jet and not world.on_foot
+			_it_log.append("U at the helm: in the seat=%s" % str(seated))
+			if not seated:
+				_it_end("FAILED -- U at the helm did not put him in the seat")
+				return
+			world.crew.try_dismount()
+			_it_step = 3
+			_it_t = 0.0
+		3:
+			if _it_t < 1.0:
+				return
+			var w: Walker = world.walker
+			var inside_ok: bool = is_instance_valid(w) and w.frame == _it_frame
+			_it_log.append("out of the seat: standing in the %s=%s" % [
+				_it_frame.name, str(inside_ok)])
+			if not inside_ok:
+				_it_end("FAILED -- out of the seat but not standing inside")
+				return
+			if _it_frame.has_meta("exit"):
+				# an airliner: back aft through the cockpit door and out
+				var ex: Dictionary = _it_frame.get_meta("exit")
+				var dzm: float = (float(ex["z0"]) + float(ex["z1"])) * 0.5
+				_it_path = [["frame", Vector3(0.0, 0.0, dzm - 0.9)], ["frame", Vector3(0.0, 0.0, dzm)],
+					["frame", Vector3(float(ex["x"]) - 0.6, 0.0, dzm)]]
+			else:
+				var walk: Array = _it_frame.get_meta("walk")
+				var stairs: Dictionary = walk[1]
+				var sx: float = (float(stairs["x0"]) + float(stairs["x1"])) * 0.5
+				_it_path = [["frame", Vector3(sx, float(stairs["y0"]), float(stairs["z0"]) + 0.2)],
+					["frame", Vector3(sx, 0.0, float(stairs["z1"]) + 0.8)]]
+			_it_step = 4
+			_it_t = 0.0
+		4:
+			var w: Walker = world.walker
+			if _it_path.is_empty():
+				_it_stop()
+				if _it_frame.has_meta("exit"):
+					_it_step = 5
+					_it_t = 0.0
+					return
+				_it_log.append("back down on the hold floor: %.2f m up" % w.position.y)
+				_it_end("ok" if absf(w.position.y) < 0.05 else "FAILED -- not back on the floor")
+				return
+			var leg: Array = _it_path[0]
+			var target: Vector3 = leg[1]
+			if w.frame == null:
+				# out of the door: done with the inside
+				_it_log.append("out of the door onto the stairs after %.1f s" % _it_t)
+				_it_path.clear()
+				return
+			if Vector2(w.position.x - target.x, w.position.z - target.z).length() < 0.4:
+				_it_path.pop_front()
+				return
+			if not _it_walk(w, target, true) or _it_t > 40.0:
+				_it_end("FAILED -- stuck on the way back to %s (at %s)" % [str(target),
+					str(w.position.snapped(Vector3.ONE * 0.01))])
+		5:
+			# down the stair truck to the ground
+			var w: Walker = world.walker
+			var si: Dictionary = _it_jet.stairs_info()
+			var foot: Vector3 = si["foot"]
+			var top: Vector3 = si["top"]
+			var past: Vector3 = foot + Vector3(foot.x - top.x, 0.0, foot.z - top.z).normalized() * 1.5
+			if Vector2(w.global_position.x - past.x, w.global_position.z - past.z).length() > 0.5:
+				if not _it_walk(w, past, false) or _it_t > 30.0:
+					_it_end("FAILED -- stuck on the stairs at %s" % str(w.global_position.snapped(Vector3.ONE * 0.01)))
+				return
+			_it_stop()
+			var g: float = Sim.height_at(w.global_position.x, w.global_position.z)
+			_it_log.append("down the stairs to the ground: %.2f m above it, inside=%s" % [
+				w.global_position.y - g, str(w.frame != null)])
+			_it_end("ok" if absf(w.global_position.y - g) < 0.3 and w.frame == null else "FAILED -- not on the ground")
+
+## Face `to` and hold forward. False once he has stopped making any headway.
+var _it_last := Vector3.INF
+var _it_still := 0.0
+func _it_walk(w: Walker, to: Vector3, inside: bool) -> bool:
+	var here: Vector3 = w.position if inside else w.global_position
+	var d := Vector3(to.x - here.x, 0.0, to.z - here.z)
+	w.yaw = atan2(-d.x, -d.z)
+	Input.action_press(&"pitch_down")
+	if _it_last != Vector3.INF and here.distance_to(_it_last) < 0.002:
+		_it_still += world.get_physics_process_delta_time()
+	else:
+		_it_still = 0.0
+	_it_last = here
+	return _it_still < 2.0
+
+## A real key press for `action`, as a player's would be: `Sim.tapped` reads
+## key events, and `Input.action_press` makes none.
+func _it_tap(action: StringName) -> void:
+	for ev in InputMap.action_get_events(action):
+		if ev is InputEventKey:
+			var k := (ev as InputEventKey).duplicate() as InputEventKey
+			k.pressed = true
+			Input.parse_input_event(k)
+			var up := k.duplicate() as InputEventKey
+			up.pressed = false
+			Input.parse_input_event.call_deferred(up)
+			return
+
+func _it_stop() -> void:
+	Input.action_release(&"pitch_down")
+	_it_last = Vector3.INF
+	_it_still = 0.0
+
+func _it_end(result: String) -> void:
+	_it_stop()
+	for l in _it_log:
+		print("[interior] " + String(l))
+	print("[interior] RESULT: " + result)
+	_it_on = false
+	world.get_tree().quit()
+
+## --standup (preset free:c130 / free:c17 / free:a320): up out of the seat
+## in the air with U, standing inside while the autopilot holds it, and back
+## into the seat at the helm.
+var _su_on := false
+var _su_t := 0.0
+var _su_step := 0
+var _su_jet: Aircraft = null
+var _su_alt := 0.0
+var _su_shot := ""
+func _stand_up(delta: float) -> void:
+	if not _su_on or not world.running:
+		return
+	_su_t += delta
+	match _su_step:
+		0:
+			if _su_t < 3.0 or not is_instance_valid(world.player):
+				return
+			_su_jet = world.player
+			_su_alt = _su_jet.global_position.y
+			print("[standup] %s at %.0f m, %.0f m/s" % [_su_jet.spec["name"], _su_alt,
+				_su_jet.linear_velocity.length()])
+			world.crew.try_dismount()
+			_su_step = 1
+			_su_t = 0.0
+		1:
+			if _su_t < 1.0:
+				return
+			var w: Walker = world.walker
+			var inside: bool = is_instance_valid(w) and w.frame == _su_jet.interior()
+			print("[standup] up out of the seat: on foot=%s, standing inside=%s, autopilot %s" % [
+				str(world.on_foot), str(inside), _su_jet.ap_mode])
+			if _su_shot != "":
+				var vc: Camera3D = world.get_viewport().get_camera_3d()
+				print("[standup] view from %s (%s), walker cam current=%s, aircraft model visible=%s, interior visible=%s" % [
+					str(vc.global_position.round()) if vc else "-", str(vc.get_path()) if vc else "-",
+					str(w.cam.current) if is_instance_valid(w) else "-",
+					str((_su_jet._model["root"] as Node3D).is_visible_in_tree()),
+					str(_su_jet.interior().is_visible_in_tree())])
+				world.get_viewport().get_texture().get_image().save_png(_su_shot)
+			if not inside:
+				_su_finish("FAILED -- not standing inside")
+				return
+			# TAB while standing: the autopilot is on the menu, and it takes
+			world.actions.open_for_foot(_su_jet)
+			var ids: Array = world.actions.items.map(func(it: Dictionary) -> String: return String(it["id"]))
+			print("[standup] TAB while up: %s" % str(ids))
+			if not ids.has("aploiter"):
+				_su_finish("FAILED -- no autopilot on the menu while standing")
+				return
+			world.actions.chose.emit("aploiter")
+			world.actions.close()
+			_su_step = 2
+			_su_t = 0.0
+		2:
+			if _su_t < 20.0:
+				return
+			var drift: float = _su_jet.global_position.y - _su_alt
+			var bank: float = rad_to_deg(asin(clampf(-_su_jet.global_transform.basis.x.y, -1.0, 1.0)))
+			print("[standup] 20 s with nobody in the seat: autopilot %s, banked %.0f deg, %.0f m off the height, alive=%s, %.0f m/s" % [
+				_su_jet.ap_mode, bank, drift, str(_su_jet.alive), _su_jet.linear_velocity.length()])
+			if _su_jet.ap_mode != "loiter":
+				_su_finish("FAILED -- the loiter set from TAB did not stay on")
+				return
+			if not _su_jet.alive or absf(drift) > 150.0:
+				_su_finish("FAILED -- it did not hold on the autopilot")
+				return
+			var w: Walker = world.walker
+			w.position = w.frame.get_meta("helm")
+			_it_tap(&"interact")
+			_su_step = 3
+			_su_t = 0.0
+		3:
+			if _su_t < 1.0:
+				return
+			var seated: bool = world.player == _su_jet and not world.on_foot and _su_jet.active
+			print("[standup] back in the seat: %s" % str(seated))
+			_su_finish("ok" if seated else "FAILED -- could not sit back down")
+
+func _su_finish(r: String) -> void:
+	print("[standup] RESULT: " + r)
+	_su_on = false
+	world.get_tree().quit()
+
 func tick_small_arms(delta: float) -> void:
+	_stand_up(delta)
+	_interior_test(delta)
+	_quad_hold(delta)
 	_flame_test(delta)
 	if _sa_kit == "" or not world.running:
 		return

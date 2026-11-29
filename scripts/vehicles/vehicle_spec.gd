@@ -264,6 +264,17 @@ const KINDS := {
 			 "mg_rate": 0.11, "mg_damage": 32.0,
 			 "chassis": {"len": 5.05, "wide": 2.12, "tall": 1.60, "wb": 3.20,
 					 "track": 0.92, "r": 0.48, "mount": "ring"}},
+	# A quad bike: one man astride it, a light machine gun on the front rack,
+	# quick across anything and narrow enough to drive up a transport's ramp
+	# into its hold (`Tank._try_hold`).
+	"quad": {"faction": "usa", "name": "M1161 QUAD ATV", "class": "lav",
+			 "hull": Color(0.36, 0.38, 0.30),
+			 "hp": 28.0, "power": 26_000.0, "top": 20.0, "gun": 22.0, "reach": 1200.0,
+			 "muzzle": 850.0, "reload": 0.0, "blast": 0.0,
+			 "mass": 420.0,
+			 "mg_rate": 0.09, "mg_damage": 22.0,
+			 "chassis": {"len": 2.10, "wide": 1.20, "tall": 1.10, "wb": 1.30,
+					 "track": 0.47, "r": 0.29, "mount": "quad"}},
 	"safir": {"faction": "iran", "name": "Safir 4x4", "class": "lav",
 			 "hull": Color(0.38, 0.37, 0.26),
 			 "hp": 48.0, "power": 78_000.0, "top": 30.0, "gun": 24.0, "reach": 1500.0,

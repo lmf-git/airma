@@ -106,6 +106,17 @@ static func zones(spec: Dictionary) -> Array:
 				"hinge": a1 if p.x < 0.0 else a0, "free": a0 if p.x < 0.0 else a1, "stay": false})
 	return out
 
+## The flight deck's data, with its bulkhead where the hold begins when it
+## sits in front of one: the gunship's hold is shorter than the freighter's,
+## and a fixed bulkhead left a gap between them you saw out through.
+static func deck_of(spec: Dictionary) -> Dictionary:
+	var sh: Dictionary = spec["shape"]
+	var fd: Dictionary = (sh["flight_deck"] as Dictionary).duplicate()
+	if not fd.has("bulkhead") and sh.has("hold"):
+		var hd: Dictionary = sh["hold"]
+		fd["bulkhead"] = (hd["pos"] as Vector3).z - (hd["half"] as Vector3).z
+	return fd
+
 ## The stations the skin needs so that every cut-out edge runs along one.
 static func splits(spec: Dictionary, zs: Array) -> Array:
 	var out: Array = []
@@ -114,7 +125,12 @@ static func splits(spec: Dictionary, zs: Array) -> Array:
 		out.append(float(z["z1"]))
 	var sh: Dictionary = spec["shape"]
 	if sh.has("flight_deck"):
-		out.append(float(sh["flight_deck"]["bulkhead"]))
+		out.append(float(deck_of(spec)["bulkhead"]))
+	if sh.has("cabin"):
+		var cab: Dictionary = sh["cabin"]
+		out.append(float(cab["z1"]))
+		out.append(float(cab["door"][0]))
+		out.append(float(cab["door"][1]))
 	return out
 
 ## Which cut-out a panel centred on `c` belongs to, or -1.
@@ -200,7 +216,7 @@ static func clear_glass(tint: Color) -> StandardMaterial3D:
 ## The flight deck's lining, floor, panels, seats and the bulkhead behind
 ## them. Returns the parts, for the cockpit list.
 static func build_deck(root: Node3D, spec: Dictionary, stations: Array, zs: Array) -> Array:
-	var fd: Dictionary = spec["shape"]["flight_deck"]
+	var fd: Dictionary = deck_of(spec)
 	var bulk: float = fd["bulkhead"]
 	var floor_y: float = fd["floor"]
 	var panel_z: float = fd["panel_z"]
@@ -218,11 +234,10 @@ static func build_deck(root: Node3D, spec: Dictionary, stations: Array, zs: Arra
 		var zi: int = zone_at(zs, (a + b + c + d) * 0.25, stations, LINING)
 		return zi >= 0 and String(zs[zi]["kind"]) == "glass"
 	MeshKit.loft(lst, rings, Vector3.ZERO, false, false, true, held)
-	# the bulkhead, facing forward into the flight deck
+	# the bulkhead, facing forward into the flight deck, with the doorway
+	# aft through it when there is somewhere to go
 	var back: PackedVector3Array = rings[rings.size() - 1]
-	var bc := MeshKit.centroid(back)
-	for i in back.size():
-		MeshKit.tri_n(lst, bc, back[i], back[(i + 1) % back.size()], Vector3(0, 0, -1))
+	bulkhead(lst, back, Vector3(0, 0, -1), fd.get("door", []))
 	var lining := MeshKit.mi(MeshKit.finish(lst, MeshKit.mat(Color(0.56, 0.59, 0.62), 0.8, 0.05)), "DeckLining")
 	lining.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(lining)
@@ -353,20 +368,31 @@ static func build_deck(root: Node3D, spec: Dictionary, stations: Array, zs: Arra
 		box.call("black", Vector3(0.07, 0.04, 0.07), Vector3(cx - side * 0.04, floor_y + 0.65, hz - 0.22))
 		box.call("black", Vector3(0.04, 0.15, 0.045), Vector3(cx - side * 0.04, floor_y + 0.74, hz - 0.23))
 	# the overhead panel, under the crown between and above the pilots
-	var oz0: float = hz - 0.55
-	var oz1: float = minf(hz + 0.75, bulk - 0.05)
+	var ov: Array = overhead_of(fd, stations)
+	var oz0: float = ov[2]
+	var oz1: float = ov[3]
 	var ocen: float = (oz0 + oz1) * 0.5
-	var crown: float = float(JetFactory._section_at(stations, oz0)[2]) + float(JetFactory._section_at(stations, oz0)[3])
-	var oy: float = crown - LINING - 0.16
+	var oy: float = float(ov[4]) + 0.035
 	box.call("panel", Vector3(0.86, 0.07, oz1 - oz0), Vector3(0, oy, ocen))
 	for k in 6:
 		var zz: float = lerpf(oz0 + 0.1, oz1 - 0.1, float(k) / 5.0)
 		box.call("black", Vector3(0.7, 0.01, 0.10), Vector3(0, oy - 0.04, zz))
 		box.call("white" if k % 2 == 0 else "amber", Vector3(0.025, 0.006, 0.025),
 			Vector3(-0.2 + 0.08 * k, oy - 0.047, zz))
-	# the door in the bulkhead
-	box.call("seat", Vector3(0.72, 1.85, 0.04), Vector3(0.0, floor_y + 0.93, bulk - 0.03))
-	box.call("metal", Vector3(0.05, 0.05, 0.05), Vector3(0.28, floor_y + 1.0, bulk - 0.06))
+	var door: Array = fd.get("door", [])
+	if door.is_empty():
+		# the door in the bulkhead, shut
+		box.call("seat", Vector3(0.72, 1.85, 0.04), Vector3(0.0, floor_y + 0.93, bulk - 0.03))
+		box.call("metal", Vector3(0.05, 0.05, 0.05), Vector3(0.28, floor_y + 1.0, bulk - 0.06))
+	else:
+		# the doorway aft, framed on both faces of the bulkhead
+		var dx0: float = door[0]
+		var dx1: float = door[1]
+		var dtop: float = door[2]
+		var dbot: float = floor_y
+		for x in [dx0, dx1]:
+			box.call("seat", Vector3(0.06, dtop - dbot, 0.16), Vector3(x, (dtop + dbot) * 0.5, bulk))
+		box.call("seat", Vector3(dx1 - dx0 + 0.06, 0.06, 0.16), Vector3((dx0 + dx1) * 0.5, dtop, bulk))
 
 	for kind in bins:
 		var mi := MeshKit.mi(MeshKit.finish(bins[kind], mats[kind]), "Deck_" + String(kind))
@@ -374,6 +400,325 @@ static func build_deck(root: Node3D, spec: Dictionary, stations: Array, zs: Arra
 		root.add_child(mi)
 		parts.append(mi)
 	return parts
+
+## A bulkhead across the fuselage at a ring, facing `n`, with a doorway cut
+## up through it from the floor: `door` is [x from, x to, top], or empty.
+static func bulkhead(st: SurfaceTool, ring: PackedVector3Array, n: Vector3, door: Array) -> void:
+	if ring.is_empty():
+		return
+	var z: float = ring[0].z
+	var poly := PackedVector2Array()
+	for p in ring:
+		poly.append(Vector2(p.x, p.y))
+	var pieces: Array = [poly]
+	if not door.is_empty():
+		# from below the fuselage up to the top of the door, so what is left
+		# is one piece with no hole in it, which is what triangulates
+		var rect := PackedVector2Array([Vector2(float(door[0]), -100.0), Vector2(float(door[1]), -100.0),
+			Vector2(float(door[1]), float(door[2])), Vector2(float(door[0]), float(door[2]))])
+		pieces = Geometry2D.clip_polygons(poly, rect)
+	for pc in pieces:
+		var pp: PackedVector2Array = pc
+		var idx: PackedInt32Array = Geometry2D.triangulate_polygon(pp)
+		for i in range(0, idx.size() - 2, 3):
+			MeshKit.tri_n(st, Vector3(pp[idx[i]].x, pp[idx[i]].y, z),
+				Vector3(pp[idx[i + 1]].x, pp[idx[i + 1]].y, z),
+				Vector3(pp[idx[i + 2]].x, pp[idx[i + 2]].y, z), n)
+
+## Solid steps from `bot` up to `top` (each Vector3 is the middle of that
+## end, on the tread), `w` wide, risers every `rise` or so.
+static func stairs(st: SurfaceTool, bot: Vector3, top: Vector3, w: float, rise := 0.2) -> void:
+	var n: int = maxi(int(ceil((top.y - bot.y) / rise)), 1)
+	for i in n:
+		var f0: float = float(i) / float(n)
+		var f1: float = float(i + 1) / float(n)
+		var a: Vector3 = bot.lerp(top, f0)
+		var b: Vector3 = bot.lerp(top, f1)
+		var h: float = b.y - bot.y
+		var c := Vector3((a.x + b.x) * 0.5, bot.y + h * 0.5 - 0.02, (a.z + b.z) * 0.5)
+		var lx: float = absf(b.x - a.x)
+		var lz: float = absf(b.z - a.z)
+		# one tread deep along the run and `w` across it. These were as deep
+		# as the stairs were wide, so each step reached back over the ones
+		# below it and the treads stood well above the line walked up them.
+		MeshKit.box(st, Vector3(lx if lx > lz else w, h + 0.04, lz if lz >= lx else w), c)
+
+## The top of the tread at `p` on stairs built by `stairs` with the same
+## `bot`, `top`, `w` and `rise` (all in one frame): -INF off them to the
+## side or below the bottom, the top's height for `beyond` past the top.
+static func tread_y(bot: Vector3, top: Vector3, w: float, p: Vector3, rise := 0.2, beyond := 1.0) -> float:
+	var run := Vector2(top.x - bot.x, top.z - bot.z)
+	var len2: float = run.length_squared()
+	if len2 < 1e-4:
+		return -INF
+	var rel := Vector2(p.x - bot.x, p.z - bot.z)
+	var t: float = rel.dot(run) / len2
+	if absf(rel.cross(run.normalized())) > w * 0.5 or t < 0.0:
+		return -INF
+	if t >= 1.0:
+		return top.y if (t - 1.0) * sqrt(len2) <= beyond else -INF
+	var n: int = maxi(int(ceil((top.y - bot.y) / rise)), 1)
+	var i: int = clampi(int(floor(t * float(n))), 0, n - 1)
+	return bot.y + (top.y - bot.y) * float(i + 1) / float(n)
+
+# ------------------------------------------------------------------- cabin
+## An airliner's cabin: lining with the door cut in it, a floor, rows of
+## seats either side of the aisle, the bins over them and a light at each
+## window, and a bulkhead each end -- the forward one with the cockpit door.
+## Its node is the frame a man walks in (`Walker._step_in_frame`): its
+## origin is on the floor, z as the aircraft's. Returns it.
+static func build_cabin(root: Node3D, spec: Dictionary, stations: Array) -> Node3D:
+	var cab: Dictionary = spec["shape"]["cabin"]
+	var fd: Dictionary = deck_of(spec)
+	var floor_y: float = cab["floor"]
+	var z0: float = fd["bulkhead"]
+	var z1: float = cab["z1"]
+	var dz0: float = cab["door"][0]
+	var dz1: float = cab["door"][1]
+	var node := Node3D.new()
+	node.name = "Cabin"
+	node.position = Vector3(0.0, floor_y, 0.0)
+	root.add_child(node)
+	var to_l := Vector3(0.0, -floor_y, 0.0)
+	var mats := {
+		"lining": MeshKit.mat(Color(0.80, 0.80, 0.78), 0.85, 0.0),
+		"floor": MeshKit.mat(Color(0.20, 0.24, 0.34), 0.95, 0.0),
+		"seat": MeshKit.mat(Color(0.14, 0.20, 0.38), 0.9, 0.0),
+		"trim": MeshKit.mat(Color(0.55, 0.56, 0.58), 0.6, 0.2),
+		"window": MeshKit.mat(Color.BLACK, 0.4, 0.0, Color(0.55, 0.70, 0.90)),
+	}
+	# lining, open at the door
+	var rings: Array = []
+	for st0 in stations:
+		var zz: float = st0[0]
+		if zz >= z0 - 0.001 and zz <= z1 + 0.001:
+			var r: PackedVector3Array = MeshKit.ring(maxf(float(st0[1]) - LINING, 0.04),
+				maxf(float(st0[2]) - LINING, 0.04), st0[3], zz, st0[4], RING)
+			for k in r.size():
+				r[k] = r[k] + to_l
+			rings.append(r)
+	var lst := MeshKit.begin()
+	var held := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3, _n: Vector3) -> bool:
+		var m: Vector3 = (a + b + c + d) * 0.25
+		return m.z > dz0 and m.z < dz1 and m.x < 0.0 and m.y > -0.2 and m.y < 1.95
+	MeshKit.loft(lst, rings, Vector3.ZERO, false, false, true, held)
+	var door_w: float = float(cab.get("cockpit_door", 0.40))
+	bulkhead(lst, rings[0], Vector3(0, 0, 1), [-door_w, door_w, 1.95])
+	bulkhead(lst, rings[rings.size() - 1], Vector3(0, 0, -1), [])
+	var lmi := MeshKit.mi(MeshKit.finish(lst, mats["lining"]), "CabinLining")
+	lmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.add_child(lmi)
+	var bins := {}
+	var box := func(kind: String, size: Vector3, at: Vector3) -> void:
+		if not bins.has(kind):
+			bins[kind] = MeshKit.begin()
+		MeshKit.box(bins[kind], size, at)
+	# The floor, as wide as the cabin is at each station. One width for the
+	# whole length, from the middle, stood out through the skin where the
+	# fuselage narrows to the nose and the tail.
+	var mid: Array = JetFactory._section_at(stations, (z0 + z1) * 0.5)
+	var fw: float = JetFactory._half_width(mid, floor_y, LINING)
+	var zs: Array = [z0]
+	for st1 in stations:
+		if float(st1[0]) > z0 + 0.05 and float(st1[0]) < z1 - 0.05:
+			zs.append(float(st1[0]))
+	zs.append(z1)
+	var walk_floor: Array = []
+	if not bins.has("floor"):
+		bins["floor"] = MeshKit.begin()
+	for k in zs.size() - 1:
+		var za: float = zs[k]
+		var zb: float = zs[k + 1]
+		var wa: float = JetFactory._half_width(JetFactory._section_at(stations, za), floor_y, LINING)
+		var wb: float = JetFactory._half_width(JetFactory._section_at(stations, zb), floor_y, LINING)
+		MeshKit.quad_n(bins["floor"], Vector3(-wa, 0.0, za), Vector3(wa, 0.0, za),
+			Vector3(wb, 0.0, zb), Vector3(-wb, 0.0, zb), Vector3.UP)
+		# where he can stand along it: clear of the wall at hip height
+		var ha: float = JetFactory._half_width(JetFactory._section_at(stations, za), floor_y + 0.9, LINING)
+		var hb: float = JetFactory._half_width(JetFactory._section_at(stations, zb), floor_y + 0.9, LINING)
+		var hx: float = minf(minf(wa, wb), minf(ha, hb)) - 0.3
+		walk_floor.append({"x0": -hx, "x1": hx, "z0": maxf(za, z0 + 0.25), "z1": minf(zb, z1 - 0.3),
+			"y0": 0.0, "y1": 0.0})
+	# rows: three and three, the aisle down the middle
+	var solids: Array = []
+	var first: float = cab["rows"][0]
+	var pitch: float = cab["rows"][1]
+	var count: int = int(cab["rows"][2])
+	var aisle: float = float(cab.get("aisle", 0.27))
+	var sw: float = 0.45
+	for r in count:
+		var rz: float = first + float(r) * pitch
+		# as many seats a side as there is room for at this row
+		var rw: float = JetFactory._half_width(JetFactory._section_at(stations, rz), floor_y + 0.55,
+			LINING + 0.03)
+		var per: int = clampi(int((rw - aisle) / sw), 0, 3)
+		if per == 0:
+			continue
+		for side in [-1.0, 1.0]:
+			for k in per:
+				var x: float = side * (aisle + sw * 0.5 + float(k) * sw)
+				box.call("seat", Vector3(sw - 0.04, 0.12, 0.46), Vector3(x, 0.44, rz))
+				box.call("seat", Vector3(sw - 0.04, 0.70, 0.10), Vector3(x, 0.80, rz + 0.24))
+				box.call("seat", Vector3(sw - 0.12, 0.16, 0.12), Vector3(x, 1.20, rz + 0.25))
+				box.call("trim", Vector3(0.05, 0.38, 0.36), Vector3(x - side * sw * 0.5, 0.19, rz))
+			box.call("trim", Vector3(0.05, 0.06, 0.44), Vector3(side * aisle, 0.62, rz))
+			solids.append([Vector3(side * (aisle + sw * float(per) * 0.5), 0.65, rz + 0.05),
+				Vector3(sw * float(per), 1.3, 0.62)])
+	# the bins along both sides, and a window at each row
+	for side in [-1.0, 1.0]:
+		# the bins a row at a time, each against the wall where it is
+		for r in count:
+			var bzr: float = first + float(r) * pitch
+			# against the wall at the bin's top edge, where the fuselage has
+			# already curved in: measured at its middle, the outer top corner
+			# came out through the skin the length of the cabin
+			var bx: float = JetFactory._half_width(JetFactory._section_at(stations, bzr), floor_y + 1.98,
+				LINING + 0.04)
+			if bx > 0.8:
+				box.call("trim", Vector3(0.62, 0.36, pitch), Vector3(side * (bx - 0.31), 1.78, bzr))
+		for r in count:
+			var rz: float = first + float(r) * pitch
+			var wx: float = JetFactory._half_width(JetFactory._section_at(stations, rz), floor_y + 1.05,
+				LINING + 0.01)
+			box.call("window", Vector3(0.02, 0.32, 0.22), Vector3(side * wx, 1.05, rz))
+	for kind in bins:
+		var mi := MeshKit.mi(MeshKit.finish(bins[kind], mats[kind]), "Cabin_" + String(kind))
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		node.add_child(mi)
+	# where a man can walk: the cabin, the cockpit through its door, and out
+	# of the forward door onto the stairs
+	var cw: float = fw - 0.3
+	var deck_w: float = JetFactory._half_width(JetFactory._section_at(stations, float(fd["hips_z"])),
+		floor_y + 0.3, LINING) - 0.35
+	var walk: Array = walk_floor.duplicate()
+	walk.append_array([
+		{"x0": -door_w + 0.1, "x1": door_w - 0.1, "z0": z0 - 0.4, "z1": z0 + 0.4, "y0": 0.0, "y1": 0.0},
+		{"x0": -deck_w, "x1": deck_w, "z0": float(fd["panel_z"]) + 0.75, "z1": z0 - 0.15,
+			"y0": 0.0, "y1": 0.0},
+		{"x0": -fw - 0.9, "x1": -cw + 0.2, "z0": dz0 + 0.15, "z1": dz1 - 0.15, "y0": 0.0, "y1": 0.0},
+	])
+	node.set_meta("walk", walk)
+	solids.append_array(deck_solids(fd, floor_y))
+	node.set_meta("solid", solids)
+	node.set_meta("half", Vector3(fw, 2.0, (z1 - z0) * 0.5))
+	node.set_meta("exit", {"x": -fw - 0.45, "z0": dz0, "z1": dz1})
+	node.set_meta("helm", helm_of(fd, floor_y))
+	node.set_meta("stations", stations)
+	node.set_meta("origin", Vector3(0.0, floor_y, 0.0))
+	node.set_meta("overhead", [overhead_of(fd, stations)])
+	return node
+
+## The overhead panel's underside as [x from, x to, z from, z to, y], in the
+## aircraft's frame: what a man ducks under on the flight deck.
+static func overhead_of(fd: Dictionary, stations: Array) -> Array:
+	var hz: float = fd["hips_z"]
+	var oz0: float = hz - 0.55
+	var oz1: float = minf(hz + 0.75, float(fd["bulkhead"]) - 0.05)
+	var sec: Array = JetFactory._section_at(stations, oz0)
+	# tucked up close under the crown: hung lower, a man had to duck it
+	var oy: float = float(sec[2]) + float(sec[3]) - LINING - 0.07
+	return [-0.43, 0.43, oz0, oz1, oy - 0.035]
+
+## Where the ceiling is over `lp` in `frame` (its own frame): the inside of
+## the fuselage at that station and that far out from the middle, or the
+## underside of an overhead panel. INF where the frame says nothing.
+static func roof_at(frame: Node3D, lp: Vector3) -> float:
+	var st: Array = frame.get_meta("stations", [])
+	if st.is_empty():
+		return INF
+	var o: Vector3 = frame.get_meta("origin", Vector3.ZERO)
+	var a: Vector3 = lp + o
+	var sec: Array = JetFactory._section_at(st, a.z)
+	var hw: float = maxf(float(sec[1]) - LINING, 0.1)
+	var hh: float = maxf(float(sec[2]) - LINING, 0.1)
+	var pw: float = float(sec[4])
+	var u: float = clampf(absf(a.x) / hw, 0.0, 1.0)
+	var top: float = float(sec[3]) + hh * pow(maxf(1.0 - pow(u, pw), 0.0), 1.0 / pw)
+	for ob in frame.get_meta("overhead", []):
+		if a.x >= float(ob[0]) and a.x <= float(ob[1]) and a.z >= float(ob[2]) and a.z <= float(ob[3]):
+			top = minf(top, float(ob[4]))
+	return top - o.y
+
+## How far a man standing at `lp` on `floor_y` has to bend to keep his head
+## under the ceiling there, 0 to 1.
+const HEAD_ROOM := 1.86
+static func stoop_at(frame: Node3D, lp: Vector3, floor_y: float) -> float:
+	var roof: float = roof_at(frame, lp)
+	if roof == INF:
+		return 0.0
+	return clampf((HEAD_ROOM - (roof - floor_y)) / 0.32, 0.0, 1.0)
+
+## What is in the way on a flight deck, in a frame whose floor is at
+## `floor_y` (aircraft) -- the seats, the pedestal, the consoles.
+static func deck_solids(fd: Dictionary, floor_y: float) -> Array:
+	var dy: float = float(fd["floor"]) - floor_y
+	var sx: float = fd["seat_x"]
+	var hz: float = fd["hips_z"]
+	var pz: float = fd["panel_z"]
+	var out: Array = []
+	for side in [-1.0, 1.0]:
+		out.append([Vector3(side * sx, dy + 0.6, hz + 0.1), Vector3(0.56, 1.2, 0.66)])
+		out.append([Vector3(side * (sx + 0.58), dy + 0.31, hz - 0.12), Vector3(0.34, 0.62, 1.25)])
+	out.append([Vector3(0.0, dy + 0.29, pz + 0.575), Vector3(0.46, 0.58, 1.05)])
+	return out
+
+## Where to stand to take the captain's seat: just aft of it.
+static func helm_of(fd: Dictionary, floor_y: float) -> Vector3:
+	return Vector3(-float(fd["seat_x"]), float(fd["floor"]) - floor_y, float(fd["hips_z"]) + 0.75)
+
+## The stair truck at an airliner's forward door, from the sill down to the
+## ground outboard of it. Returns its node; its metadata says where it is.
+static func build_airstairs(root: Node3D, top: Vector3, foot: Vector3) -> Node3D:
+	var node := Node3D.new()
+	node.name = "Airstairs"
+	root.add_child(node)
+	var st := MeshKit.begin()
+	stairs(st, foot + Vector3(0, 0.0, 0), top - Vector3(0.3, 0.0, 0.0), 1.1)
+	# the platform at the door, the rails, and the truck under it all
+	MeshKit.box(st, Vector3(1.0, 0.08, 1.3), top + Vector3(-0.45, -0.04, 0.0))
+	for sz in [-0.6, 0.6]:
+		FlightDeck._tube(st, foot + Vector3(0, 0.95, sz), top + Vector3(0, 0.95, sz), 0.03, 0.03, 6)
+		FlightDeck._tube(st, top + Vector3(-0.95, 0.95, sz), top + Vector3(0.05, 0.95, sz), 0.03, 0.03, 6)
+	var mid: Vector3 = (top + foot) * 0.5
+	# The truck under the upper flight only, so the bottom steps come right
+	# down to the ground in front of it. Run the whole length, it hid the
+	# lowest steps and the stairs seemed to start a metre up its bed.
+	var rise_all: float = maxf(top.y - foot.y, 0.1)
+	var bed_x0: float = lerpf(foot.x, top.x - 0.3, clampf(0.80 / rise_all, 0.0, 0.9))
+	var bed_x1: float = top.x + 0.3
+	MeshKit.box(st, Vector3(bed_x1 - bed_x0, 0.5, 2.0), Vector3((bed_x0 + bed_x1) * 0.5, foot.y + 0.45, mid.z))
+	node.add_child(MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.82, 0.80, 0.70), 0.7, 0.2)), "Truck"))
+	var tyre := MeshKit.mat(Color(0.08, 0.08, 0.09), 0.95, 0.0)
+	for wx in [bed_x0 + 0.45, top.x - 0.9]:
+		for wz in [-0.9, 0.9]:
+			var w := MeshInstance3D.new()
+			var cyl := CylinderMesh.new()
+			cyl.top_radius = 0.3
+			cyl.bottom_radius = 0.3
+			cyl.height = 0.22
+			w.mesh = cyl
+			w.material_override = tyre
+			w.rotation_degrees = Vector3(0, 0, 90)
+			w.position = Vector3(wx, foot.y + 0.3, mid.z + wz)
+			node.add_child(w)
+	node.set_meta("top", top)
+	node.set_meta("foot", foot)
+	# what feet stand on, in the aircraft's frame: the steps, then the
+	# platform at the door
+	node.set_meta("treads", [[foot, top - Vector3(0.3, 0.0, 0.0), 1.1, 0.2]])
+	return node
+
+## The tread under world point `p` on any of `treads` ([bot, top, w, rise]
+## in `xf`'s frame), as a world height; NAN if it is over none of them.
+static func treads_at(xf: Transform3D, treads: Array, p: Vector3) -> float:
+	var lp: Vector3 = xf.affine_inverse() * p
+	var best := -INF
+	for flight in treads:
+		var y: float = tread_y(flight[0], flight[1], float(flight[2]), lp, float(flight[3]))
+		best = maxf(best, y)
+	if best == -INF:
+		return NAN
+	return (xf * Vector3(lp.x, best, lp.z)).y
 
 # ------------------------------------------------------------------- crew
 ## A seated crewman, built as a handful of meshes rather than the walking

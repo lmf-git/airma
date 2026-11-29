@@ -63,7 +63,7 @@ static func build(spec: Dictionary) -> Dictionary:
 	if sh.has("hold"):
 		var hp: Vector3 = sh["hold"]["pos"]
 		var hh: Vector3 = sh["hold"]["half"]
-		ramp_z = Vector2(hp.z + hh.z, hp.z + hh.z + hh.z * 0.62)
+		ramp_z = Vector2(hp.z + hh.z, hp.z + hh.z + float(sh["hold"].get("ramp_len", hh.z * 0.62)))
 		hold_top = hp.y + hh.y
 		hold_front = hp.z - hh.z
 		for zc in [hold_front, ramp_z.x, ramp_z.y]:
@@ -130,6 +130,21 @@ static func build(spec: Dictionary) -> Dictionary:
 		FlightDeck.build_glass(root, zones, zone_quads, FlightDeck.clear_glass(sh["glass"]),
 			MeshKit.mat(Color(0.10, 0.10, 0.11), 0.7, 0.1))
 		deck_parts = FlightDeck.build_deck(root, spec, stations, zones)
+		if sh.has("cabin"):
+			# the cabin behind it, and the stair truck at its forward door
+			var cabin: Node3D = FlightDeck.build_cabin(root, spec, stations)
+			out["cabin"] = cabin
+			var ex: Dictionary = cabin.get_meta("exit")
+			var ground := INF
+			for g in spec["gear"]:
+				ground = minf(ground, (g["pos"] as Vector3).y - float(g["r"]))
+			var top := Vector3(float(ex["x"]), float(sh["cabin"]["floor"]),
+				(float(ex["z0"]) + float(ex["z1"])) * 0.5)
+			var run: float = (top.y - ground) / tan(deg_to_rad(36.0))
+			var stairs_n: Node3D = FlightDeck.build_airstairs(root, top,
+				Vector3(top.x - run, ground, top.z))
+			stairs_n.visible = false
+			out["airstairs"] = stairs_n
 	# The hold's lining: the fuselage's own sections a little in from the
 	# skin, from the bulkhead at the front of the hold to the tail. A box of
 	# flat walls and a low flat ceiling inside a round fuselage was what the
@@ -155,9 +170,13 @@ static func build(spec: Dictionary) -> Dictionary:
 				return true
 			tail_cut["ramp_in"] = []
 			tail_cut["door_in"] = []
-			# the bulkhead faces aft, into the hold
+			# the bulkhead faces aft, into the hold -- with the doorway up to
+			# the flight deck through it, where there is one
 			MeshKit.loft(lining_st, lining_rings, Vector3(0, 0, hold_front - 10.0),
-				true, false, true, cut_in)
+				not deck, false, true, cut_in)
+			if deck:
+				FlightDeck.bulkhead(lining_st, lining_rings[0], Vector3(0, 0, 1),
+					FlightDeck.deck_of(spec).get("door", []))
 			# frames round it every metre and a half, standing off the lining
 			var fz := hold_front + 0.8
 			while fz < ramp_z.x - 0.3:
@@ -339,11 +358,27 @@ static func build(spec: Dictionary) -> Dictionary:
 		# airliners and transports board through a door on the forward left
 		var door := MeshKit.begin()
 		var dz: float = lerpf(cp["z0"], cp["z1"], 0.75) + 1.2
+		# an airliner's is the cabin's forward door, where its stairs go
+		if sh.has("cabin"):
+			dz = (float(sh["cabin"]["door"][0]) + float(sh["cabin"]["door"][1])) * 0.5
 		var dw: float = 0.0
 		for sec in sections:
 			if absf(sec[0] - dz) < 3.0:
 				dw = maxf(dw, sec[1])
-		MeshKit.box(door, Vector3(0.10, 1.85, 0.85), Vector3(-dw + 0.05, cp["y"] - 1.35, dz))
+		if sh.has("cabin"):
+			# on a hinge at its forward edge: shut in the skin in the air,
+			# swung out while the stairs are at it (`Aircraft._animate`)
+			var fl: float = float(sh["cabin"]["floor"])
+			var leaf := MeshKit.begin()
+			MeshKit.box(leaf, Vector3(0.10, 1.85, 0.85), Vector3(0.0, 0.0, 0.425))
+			var hinge_n := Node3D.new()
+			hinge_n.name = "CabinDoor"
+			hinge_n.position = Vector3(-dw + 0.05, fl + 0.95, dz - 0.425)
+			hinge_n.add_child(MeshKit.mi(MeshKit.finish(leaf, mat_paint), "Leaf"))
+			root.add_child(hinge_n)
+			out["cabin_door"] = hinge_n
+		else:
+			MeshKit.box(door, Vector3(0.10, 1.85, 0.85), Vector3(-dw + 0.05, cp["y"] - 1.35, dz))
 		var dmi := MeshKit.mi(MeshKit.finish(door,
 			MeshKit.mat(Color(0.20, 0.21, 0.23), 0.7, 0.1)), "Door")
 		root.add_child(dmi)
@@ -499,7 +534,10 @@ void fragment() {
 		hold.position = hd["pos"]
 		hold.set_meta("half", hd["half"])          # Vector3: x, headroom, z
 		var hw: Vector3 = hd["half"]
-		var mat_hold := MeshKit.mat(Color(0.30, 0.31, 0.30), 0.9, 0.1)
+		# Lighter, and never quite black: it was dark grey with nothing to
+		# light it but what came in at the ramp, and from the front of a
+		# C-17's hold you could not see the far end of it.
+		var mat_hold := MeshKit.mat(Color(0.46, 0.48, 0.47), 0.9, 0.05, Color(0.035, 0.036, 0.035))
 		var hold_st := MeshKit.begin()
 		# the floor, as wide as the fuselage is at that height
 		var fw: float = hw.x
@@ -509,16 +547,71 @@ void fragment() {
 			fw = w_floor
 		MeshKit.box(hold_st, Vector3(fw * 2.0, 0.14, hw.z * 2.0), Vector3(0, -0.07, 0))
 		hold.add_child(MeshKit.mi(MeshKit.finish(hold_st, mat_hold), "Shell"))
+		# strip lights down the ceiling, either side
+		var lamps := MeshKit.begin()
+		var top_y: float = float(mid[3]) + float(mid[2]) - LINING - 0.12 - hd["pos"].y
+		for sx in [-0.45, 0.45]:
+			var lamp_z: float = -hw.z + 1.0
+			while lamp_z < hw.z - 0.8:
+				MeshKit.box(lamps, Vector3(0.12, 0.04, 1.1), Vector3(sx * fw * 0.6, top_y - absf(sx) * 0.15, lamp_z))
+				lamp_z += 2.4
+		var lamp_mi := MeshKit.mi(MeshKit.finish(lamps,
+			MeshKit.mat(Color(0.9, 0.9, 0.85), 0.5, 0.0, Color(0.9, 0.88, 0.78))), "Lamps")
+		lamp_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		hold.add_child(lamp_mi)
 		if lining_st != null:
 			var lmi := MeshKit.mi(MeshKit.finish(lining_st, mat_hold), "Lining")
 			lmi.position = -hold.position
 			hold.add_child(lmi)
 		# crates bolted to the floor: part of the hold, so they never drift
 		var crate_st := MeshKit.begin()
+		# and solid, to anything driven about in the hold (`Tank._hits_cargo`)
+		hold.set_meta("crates", hd.get("crates", []))
 		for c in hd.get("crates", []):
 			MeshKit.box(crate_st, c[1], c[0])
 		hold.add_child(MeshKit.mi(MeshKit.finish(crate_st,
 			MeshKit.mat(Color(0.34, 0.32, 0.24), 0.95, 0.0)), "Cargo"))
+		# Where a man can walk in it (`Walker._step_in_frame`): the floor,
+		# round the crates, and -- with a flight deck ahead of it -- up the
+		# stairs at the front and through the doorway to it.
+		var solids: Array = []
+		for c in hd.get("crates", []):
+			solids.append([c[0], c[1]])
+		var walk: Array = [{"x0": -(fw - 0.35), "x1": fw - 0.35, "z0": -hw.z + 0.35, "z1": hw.z + 0.05,
+			"y0": 0.0, "y1": 0.0}]
+		hold.set_meta("ramp_len", float(hd.get("ramp_len", hw.z * 0.62)))
+		if deck:
+			var fdk: Dictionary = FlightDeck.deck_of(spec)
+			var hp: Vector3 = hd["pos"]
+			var deck_door: Array = fdk["door"]
+			var dfl: float = float(fdk["floor"]) - hp.y
+			var front: float = -hw.z
+			var slen: float = float(hd.get("stair_len", 2.6))
+			var sx0: float = float(deck_door[0]) + 0.1
+			var sx1: float = float(deck_door[1]) - 0.1
+			walk.append({"x0": sx0, "x1": sx1, "z0": front - 0.35, "z1": front + slen,
+				"y0": dfl, "y1": 0.0})
+			var dw: float = _half_width(_section_at(stations, float(fdk["hips_z"])),
+				float(fdk["floor"]) + 0.3, LINING) - 0.35
+			walk.append({"x0": -dw, "x1": dw, "z0": float(fdk["panel_z"]) + 0.75 - hp.z,
+				"z1": front - 0.15, "y0": dfl, "y1": dfl})
+			for sd in FlightDeck.deck_solids(fdk, hp.y):
+				solids.append([(sd[0] as Vector3) - Vector3(0, 0, hp.z), sd[1]])
+			hold.set_meta("helm", FlightDeck.helm_of(fdk, hp.y) - Vector3(0, 0, hp.z))
+			var stair_st := MeshKit.begin()
+			var s_bot := Vector3((sx0 + sx1) * 0.5, 0.0, front + slen)
+			var s_top := Vector3((sx0 + sx1) * 0.5, dfl, front - 0.30)
+			FlightDeck.stairs(stair_st, s_bot, s_top, sx1 - sx0 + 0.2)
+			hold.set_meta("treads", [[s_bot, s_top, sx1 - sx0 + 0.2, 0.2]])
+			hold.add_child(MeshKit.mi(MeshKit.finish(stair_st,
+				MeshKit.mat(Color(0.36, 0.37, 0.36), 0.85, 0.3)), "Stairs"))
+		hold.set_meta("walk", walk)
+		hold.set_meta("solid", solids)
+		# and what is over his head, to duck under (`FlightDeck.roof_at`)
+		hold.set_meta("stations", stations)
+		hold.set_meta("origin", hd["pos"])
+		if deck:
+			hold.set_meta("overhead", [FlightDeck.overhead_of(FlightDeck.deck_of(spec), stations)])
 		# The rear ramp: one piece, the belly outside and the deck on top of
 		# it. Shut, it lies along the underside of the tail, rising with it;
 		# lowered, it is the flat deck tipped down that men walk up (see
@@ -1142,7 +1235,7 @@ void fragment() {
 	# right; the eye goes in the captain's seat.
 	var crew: Array = []
 	if deck:
-		var fd: Dictionary = sh["flight_deck"]
+		var fd: Dictionary = FlightDeck.deck_of(spec)
 		var hips := Vector3(-float(fd["seat_x"]), float(fd["hips_y"]), float(fd["hips_z"]))
 		out["seat"] = hips
 		out["cockpit"] = hips + Vector3(0, 0.75, -0.08)

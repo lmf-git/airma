@@ -42,9 +42,13 @@ var _page := "air"
 ## On foot. There is no vehicle and no aeroplane, but there is still something
 ## to command: what is in orbit. Without this, TAB did nothing at all once you
 ## climbed out, and the satellite terminal was unreachable on foot.
-func open_for_foot() -> void:
+## The aircraft he is standing up inside, whose autopilot he can still set.
+var aboard: Aircraft = null
+
+func open_for_foot(inside: Aircraft = null) -> void:
 	aircraft = null
 	vehicle = null
+	aboard = inside
 	_page = "foot"
 	items = _build_foot()
 	index = 0
@@ -54,6 +58,25 @@ func open_for_foot() -> void:
 
 func _build_foot() -> Array:
 	var out: Array = []
+	if is_instance_valid(aboard) and aboard.alive:
+		# Up out of the seat, still flying it: the autopilot is on whatever
+		# it was set to, and can be changed from here. With it switched off
+		# in the air it goes back to holding the height -- nobody is in the
+		# seat to fly it.
+		out.append({"id": "aphold", "label": "Autopilot: hold altitude",
+			"note": "ON" if aboard.ap_mode == "hold" else "OFF"})
+		out.append({"id": "aploiter", "label": "Autopilot: loiter",
+			"note": "ON" if aboard.ap_mode == "loiter" else "OFF"})
+		if Sim.objective != Vector3.INF:
+			out.append({"id": "apgoto", "label": "Autopilot: fly to objective",
+				"note": "ON" if aboard.ap_mode == "goto" else "OFF"})
+		if aboard.ap_mode == "loiter":
+			out.append({"id": "apturn", "label": "Orbit direction",
+				"note": "RIGHT" if aboard.ap_turn > 0.0 else "LEFT"})
+		if aboard.has_cabin_door():
+			out.append({"id": "cabindoor", "label": "Forward door",
+				"note": "OPEN" if aboard.cabin_door_open else "SHUT"})
+
 	var sats: int = Sim.census("satellites")
 	if sats > 0:
 		out.append({"id": "satlink", "label": "Satellite terminal",
@@ -193,7 +216,13 @@ func _build() -> Array:
 		"note": "ON" if aircraft.nav_on else "OFF"})
 	out.append({"id": "lamp", "label": "Landing lamp",
 		"note": "ON" if aircraft.lights_on else "OFF"})
-	if aircraft.on_ground and aircraft.linear_velocity.length() < 1.5:
+	if aircraft.has_cabin_door():
+		out.append({"id": "cabindoor", "label": "Forward door",
+			"note": "OPEN" if aircraft.cabin_door_open else "SHUT"})
+	if aircraft.has_method("interior") and aircraft.interior() != null:
+		# up out of the seat into the aircraft: at any height, on autopilot
+		out.append({"id": "dismount", "label": "Stand up", "note": "U"})
+	elif aircraft.on_ground and aircraft.linear_velocity.length() < 1.5:
 		out.append({"id": "dismount", "label": "Climb out", "note": ""})
 	if aircraft.spec.get("gunship", false):
 		out.append({"id": "gunner", "label": "Gunner station", "note": "G"})

@@ -120,7 +120,9 @@ const KIT := [
 		"auto": false, "dmg": 60.0, "muzzle": 76.0, "pellets": 1,
 		"hip": 0.030, "ads": 0.005, "fov": 44.0, "reload": 0.75, "kick": 0.050,
 		"side": 0.010, "sound": "shotgun", "db": -6.0, "work": "pump", "cycle": "",
-		"len": 0.40, "stock": 0.0, "mag_len": 0.0, "sight": 0.085, "dot": false,
+		"len": 0.40, "stock": 0.0, "mag_len": 0.0, "sight": 0.085,
+		# the reflex sight on its rail (`GunModel._mgl`) has a dot in it
+		"dot": true,
 		"launcher": "gl", "shells": true,
 		"grip_l": Vector3(0.0, -0.075, -0.20), "move": 0.92, "reach": 300.0},
 	# Half an inch across and a kilometre of reach. Ten rounds, one at a time,

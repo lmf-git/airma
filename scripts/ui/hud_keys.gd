@@ -133,15 +133,25 @@ func _foot_keys() -> Array:
 	]
 	if w != null and w.chute:
 		move = [["under canopy", "A D turn, W run on and sink, S brake and hold up"]]
+	elif in_hold and w.frame.has_meta("exit"):
+		# an airliner's cabin
+		move = [
+			["WASD", "walk about the cabin and the cockpit"],
+			["U", "at the captain's seat: take the controls"],
+			["door", "out of the forward door, down the stairs, when it is parked"],
+			["TAB", "the autopilot, while you are up"],
+		]
 	elif in_hold:
 		move = [
-			["WASD", "walk about the hold"],
+			["WASD", "walk about the hold, and up the stairs to the flight deck"],
+			["U", "at the captain's seat: take the controls"],
 			["ramp", "walk off the end of the open ramp to jump"],
+			["TAB", "the autopilot, while you are up"],
 		]
 		if gunship:
 			move.append(["G", "take a gun station"])
 	var groups: Array = [
-		["ON FOOT" if not in_hold else "IN THE HOLD", move],
+		["ON FOOT" if not in_hold else ("IN THE CABIN" if w.frame.has_meta("exit") else "ABOARD"), move],
 		["WEAPONS", [
 			["LMB", "fire"],
 			["RMB", "sights"],

@@ -88,6 +88,29 @@ var _shock_shader: ShaderMaterial
 var _streaks: GPUParticles3D
 var air_anim := 0.0
 var canopy_open := false
+var _door_open := 0.0
+## The airliner's forward door: opened when the stairs come up to it, shut
+## when it moves off, and otherwise as the crew leave it (`toggle_cabin_door`).
+var cabin_door_open := false
+var _stairs_were := false
+
+func has_cabin_door() -> bool:
+	return is_instance_valid(_model.get("cabin_door"))
+
+func toggle_cabin_door() -> void:
+	if not has_cabin_door():
+		return
+	var st: Variant = _model.get("airstairs")
+	if not cabin_door_open and not (is_instance_valid(st) and (st as Node3D).visible):
+		say_if("the door stays shut while it is moving")
+		return
+	cabin_door_open = not cabin_door_open
+
+func say_if(text: String) -> void:
+	if has_method("say"):
+		call("say", text)
+	else:
+		Sim.report(text, Sim.Ev.INFO)
 var canopy_anim := 0.0
 var lost := {}                   # part id -> true once it has been shot off
 var wrecked := false
@@ -367,6 +390,60 @@ func _refresh_mass() -> void:
 			m += WeaponSpec.get_spec(s["weapon"])["mass"]
 	mass = m
 
+## The inside a man walks about in that is reached from the seat: the hold of
+## a transport with its flight deck ahead of it, or an airliner's cabin. Null
+## for an aircraft with nowhere to walk.
+func interior() -> Node3D:
+	var c: Variant = _model.get("cabin")
+	if is_instance_valid(c):
+		return c as Node3D
+	var h: Variant = _model.get("hold")
+	if is_instance_valid(h) and (h as Node3D).has_meta("helm"):
+		return h as Node3D
+	return null
+
+## The stair truck at an airliner's door while it stands still on the
+## ground: where it is in the world and the cabin at the top of it, or empty.
+## The stair truck's tread under world point `p` (NAN off it), for feet.
+func stair_tread(p: Vector3) -> float:
+	var st: Variant = _model.get("airstairs")
+	if not is_instance_valid(st):
+		return NAN
+	var n := st as Node3D
+	return FlightDeck.treads_at(n.get_parent().global_transform, n.get_meta("treads", []), p)
+
+## The stair truck's foot and top in the world, whether it is out yet or not
+## (the boarding walk is planned before the first tick puts it there).
+func stairs_points() -> Dictionary:
+	var st: Variant = _model.get("airstairs")
+	if not is_instance_valid(st):
+		return {}
+	var n := st as Node3D
+	var xf: Transform3D = n.get_parent().global_transform
+	return {"top": xf * (n.get_meta("top") as Vector3), "foot": xf * (n.get_meta("foot") as Vector3)}
+
+func stairs_info() -> Dictionary:
+	var st: Variant = _model.get("airstairs")
+	if not is_instance_valid(st) or not (st as Node3D).visible:
+		return {}
+	var n := st as Node3D
+	var xf: Transform3D = n.get_parent().global_transform
+	return {"top": xf * (n.get_meta("top") as Vector3), "foot": xf * (n.get_meta("foot") as Vector3),
+		"half_w": 0.5, "frame": _model.get("cabin"), "open": cabin_door_open}
+
+## Whether a point in this aircraft's own frame is inside its fuselage: its
+## cross-section at that station, not the box round the whole aeroplane.
+func in_fuselage(lp: Vector3) -> bool:
+	var secs: Array = (spec.get("shape", {}) as Dictionary).get("sections", [])
+	if secs.is_empty():
+		return bounds.has_point(lp)
+	if lp.z < float(secs[0][0]) or lp.z > float(secs[secs.size() - 1][0]):
+		return false
+	var sec: Array = JetFactory._section_at(secs, lp.z)
+	if absf(lp.y - float(sec[3])) > float(sec[2]):
+		return false
+	return absf(lp.x) <= JetFactory._half_width(sec, lp.y, 0.0)
+
 func has_hold() -> bool:
 	return _model.has("hold")
 
@@ -548,6 +625,23 @@ func _animate(delta: float) -> void:
 	var ladder_n := _part("ladder")
 	if ladder_n != null:
 		ladder_n.visible = canopy_anim > 0.02
+	# the stair truck stands at the door only while it is stopped on the ground
+	var stn: Variant = _model.get("airstairs")
+	if is_instance_valid(stn):
+		var vel: Vector3 = get_meta("net_vel") if (ghost and has_meta("net_vel")) else linear_velocity
+		(stn as Node3D).visible = on_ground and vel.length() < 0.6 and gear_anim > 0.9
+		# and the door it serves opens out to it, and shuts again
+		var dn: Variant = _model.get("cabin_door")
+		var stairs_now: bool = (stn as Node3D).visible
+		if stairs_now and not _stairs_were:
+			cabin_door_open = true
+		if not stairs_now:
+			cabin_door_open = false
+		_stairs_were = stairs_now
+		if is_instance_valid(dn):
+			var want_open: float = 1.0 if cabin_door_open else 0.0
+			_door_open = move_toward(_door_open, want_open, delta / 1.6)
+			(dn as Node3D).rotation.y = -PI * 0.5 * smoothstep(0.0, 1.0, _door_open)
 	var target_gear := 1.0 if gear_down else 0.0
 	gear_anim = move_toward(gear_anim, target_gear, delta / float(spec.get("gear_time", 2.4)))
 	flap_anim = move_toward(flap_anim, flaps, delta / 1.6)

@@ -640,7 +640,7 @@ func net_foot(id: int, pos: Vector3, yaw: float, crouch: bool, in_hold_of: int,
 	# he is on his own screen. It was a mannequin stood in one pose: no
 	# weapon, never aiming, never firing.
 	if not g.has_meta("net_pos") or g.position.distance_to(pos) > 4.0:
-		g.transform = Transform3D(Basis(Vector3.UP, yaw), pos)
+		g.transform = Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3.ONE * Pilot.STATURE), pos)
 	g.set_meta("net_pos", pos)
 	g.set_meta("net_yaw", yaw)
 	g.set_meta("net_crouch", crouch)

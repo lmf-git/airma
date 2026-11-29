@@ -11,6 +11,8 @@ var kills := 0
 var _mouse := Vector2.ZERO
 var auto := ""            # scripted pilot used by the test harness
 var active := true        # false while parked and waiting for a pilot
+## Nobody in the seat, in the air: the crew is up and about inside.
+var unattended := false
 var pod: Node = null      # targeting pod, supplies the gunship aim point
 var _auto_t := 0.0
 var turn_speed := 250.0    # entry speed the turn test holds
@@ -46,6 +48,14 @@ func _unhandled_input(e: InputEvent) -> void:
 
 func _pilot(delta: float) -> void:
 	msg_t = maxf(msg_t - delta, 0.0)
+	if not active and unattended:
+		# Up out of the seat in the air: it flies on, on the autopilot, until
+		# somebody sits down again.
+		if ap_mode == "":
+			set_autopilot("hold")
+		fly_autopilot(delta)
+		wheel_brake = false
+		return
 	if not active:
 		throttle = 0.0
 		in_pitch = 0.0

@@ -520,7 +520,9 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	# skin anywhere but through the open ramp is a hit on the aircraft --
 	# from outside, or from a man in its own hold.
 	var hh: Array = Effects.hull_hit(from, stop)
-	if hh[1] != null and float(hh[0]) < best_t:
+	# (not the skin in front of a crewman the round has already found: a
+	# rifle round goes through a fuselage, or the glass, into the man)
+	if hh[1] != null and float(hh[0]) < best_t and hh[1] != crew_node:
 		best = hh[1]
 		best_t = float(hh[0])
 		best_k = 1.0

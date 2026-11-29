@@ -221,7 +221,11 @@ static func hull_hit(a: Vector3, b: Vector3) -> Array:
 				break
 			var lp: Vector3 = la.lerp(lb, t)
 			var wp: Vector3 = ac.global_transform * lp
-			if not bb.has_point(lp) and not _in_hold_skin(ac, wp):
+			# Inside the fuselage, by its own cross-section there, not its box:
+			# a transport's box is forty metres across with its wings, and a
+			# round from the side "hit the hull" in the open air beside it,
+			# metres short of the windows and whoever was behind them.
+			if not ac.in_fuselage(lp) and not _in_hold_skin(ac, wp):
 				continue
 			if _hold_air(ac, wp):
 				continue
@@ -254,7 +258,21 @@ static func _hold_air(ac: Aircraft, p: Vector3) -> bool:
 		return false
 	if lp.z >= -h.z and lp.z <= h.z:
 		return true
-	return lp.z > h.z and bool(ac.get("ramp_open"))
+	if lp.z > h.z and bool(ac.get("ramp_open")):
+		return true
+	# and the flight deck and the stair up to it, which are as hollow
+	return _in_walk(hold, lp)
+
+## Within head height of any floor a man can walk on in `frame`.
+static func _in_walk(frame: Node3D, lp: Vector3) -> bool:
+	for zd in frame.get_meta("walk", []):
+		var z: Dictionary = zd
+		var lo: float = minf(float(z["y0"]), float(z["y1"]))
+		var hi: float = maxf(float(z["y0"]), float(z["y1"])) + 2.3
+		if lp.x >= float(z["x0"]) and lp.x <= float(z["x1"]) and lp.z >= float(z["z0"]) \
+				and lp.z <= float(z["z1"]) and lp.y >= lo - 0.1 and lp.y <= hi:
+			return true
+	return false
 
 ## An EMP going off: a shell of blue-white light racing out across the town
 ## from overhead, the sky lit with it for a moment, the screen going to static

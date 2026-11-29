@@ -16,6 +16,8 @@ var arms := WalkerArms.new(self)
 var climb := WalkerClimb.new(self)
 
 signal board_requested(jet)
+## At the helm of the aircraft he is walking about in: into the seat.
+signal seat_requested(jet)
 signal station_requested(jet)
 signal died(where)
 
@@ -708,6 +710,7 @@ static func _ramp_tilt(hold: Node, anim: float) -> float:
 
 func _ramp_floor(feet: Vector3) -> float:
 	var best := -1e9
+	_stairs_owner = null
 	for n in get_tree().get_nodes_in_group("boardable"):
 		if not is_instance_valid(n) or not n.has_method("has_hold") or not n.has_hold() \
 				or not n.get("ramp_open"):
@@ -719,7 +722,7 @@ func _ramp_floor(feet: Vector3) -> float:
 			continue
 		var half: Vector3 = hold.get_meta("half", Vector3(2.0, 2.2, 6.0))
 		var local: Vector3 = hold.global_transform.affine_inverse() * feet
-		var run: float = half.z * 0.62
+		var run: float = float(hold.get_meta("ramp_len", half.z * 0.62))
 		if local.z < half.z - 0.6 or local.z > half.z + run + 0.3:
 			continue
 		if absf(local.x) > _ramp_half(hold, (local.z - half.z) / run, half.x * 0.85):
@@ -735,7 +738,87 @@ func _ramp_floor(feet: Vector3) -> float:
 		if local.z < half.z + 0.3 and not _boarding_ramp and frame == null:
 			_boarding_ramp = true
 			_step_aboard.call_deferred(hold, n)
+	# And an airliner's stair truck, while it stands at the door: up it, and
+	# at the top into the cabin.
+	_cabin_cd = maxf(_cabin_cd - get_physics_process_delta_time(), 0.0)
+	for n in get_tree().get_nodes_in_group("boardable"):
+		if not is_instance_valid(n) or not n.has_method("stairs_info"):
+			continue
+		if (n as Node3D).global_position.distance_squared_to(feet) > 2500.0:
+			continue
+		var si: Dictionary = n.stairs_info()
+		if si.is_empty():
+			continue
+		var top: Vector3 = si["top"]
+		var foot: Vector3 = si["foot"]
+		var flat := Vector3(top.x - foot.x, 0.0, top.z - foot.z)
+		var run: float = flat.length()
+		if run < 0.1:
+			continue
+		var dir: Vector3 = flat / run
+		var rel := Vector3(feet.x - foot.x, 0.0, feet.z - foot.z)
+		var t: float = rel.dot(dir) / run
+		var off_side: float = (rel - dir * rel.dot(dir)).length()
+		if t < -0.05 or t > 1.06 or off_side > float(si["half_w"]):
+			continue
+		var y: float = lerpf(foot.y, top.y, clampf(t, 0.0, 1.0))
+		if feet.y > y + 1.0 or feet.y < y - 1.3:
+			continue
+		best = maxf(best, y)
+		_stairs_owner = n
+		if t > 0.96 and frame == null and not _boarding_ramp and _cabin_cd <= 0.0 and bool(si["open"]) \
+				and Vector3(vel.x, 0.0, vel.z).dot(dir) > 0.4 and is_instance_valid(si["frame"]):
+			_boarding_ramp = true
+			_step_into_cabin.call_deferred(si["frame"], n)
 	return best
+
+## The aircraft whose stair truck he is on, if he is on one: his feet go on
+## its treads (`_stairs_feet`).
+var _stairs_owner: Node = null
+
+func _stairs_feet(p: Vector3) -> float:
+	if not is_instance_valid(_stairs_owner):
+		return NAN
+	return _stairs_owner.stair_tread(p)
+
+## Under a foot inside an aircraft: the deck there, or the tread of the
+## stairs up to the flight deck. Nowhere he could stand, his own level --
+## never the ground, which may be a few thousand metres down.
+func _frame_feet(p: Vector3) -> float:
+	if frame == null:
+		return NAN
+	var xf: Transform3D = frame.global_transform
+	var lp: Vector3 = xf.affine_inverse() * p
+	var best := -INF
+	for flight in frame.get_meta("treads", []):
+		best = maxf(best, FlightDeck.tread_y(flight[0], flight[1], float(flight[2]), lp, float(flight[3]), 0.0))
+	if best == -INF:
+		for zd in frame.get_meta("walk"):
+			var z: Dictionary = zd
+			if lp.x < float(z["x0"]) or lp.x > float(z["x1"]) or lp.z < float(z["z0"]) or lp.z > float(z["z1"]):
+				continue
+			var span: float = maxf(float(z["z1"]) - float(z["z0"]), 0.001)
+			var f: float = lerpf(float(z["y0"]), float(z["y1"]), (lp.z - float(z["z0"])) / span)
+			if absf(f - position.y) < 0.6:
+				best = maxf(best, f)
+	if best == -INF:
+		best = position.y
+	return (xf * Vector3(lp.x, best, lp.z)).y
+
+## Off the stairs into the cabin at the top of them: just inside the door.
+func _step_into_cabin(cabin: Node3D, jet: Node) -> void:
+	_boarding_ramp = false
+	if frame != null or not is_instance_valid(cabin) or not is_instance_valid(jet):
+		return
+	enter_frame(cabin, jet)
+	var ex: Dictionary = cabin.get_meta("exit")
+	var half: Vector3 = cabin.get_meta("half")
+	position = Vector3(-half.x + 0.45, 0.0, (float(ex["z0"]) + float(ex["z1"])) * 0.5)
+	yaw = -PI * 0.5
+	Sim.report("aboard — the cockpit is forward; U at the captain's seat to fly", Sim.Ev.INFO)
+
+## Not straight back in off the top step having just come out.
+var _cabin_cd := 0.0
 
 func _step_aboard(hold: Node3D, jet: Node) -> void:
 	_boarding_ramp = false
@@ -768,6 +851,8 @@ func exit_frame(scene: Node) -> void:
 	frame = null
 	frame_owner = null
 	on_floor = false
+	_cabin_cd = 1.0
+	body.in_stoop = 0.0
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	if jump:
 		# a moment of freefall first, so it reads as stepping out rather than
@@ -1014,7 +1099,8 @@ func _tick_walk_p(delta: float) -> void:
 	# On a ramp the feet stand on the ramp. Left reaching for the ground, they
 	# went down through it to the grass underneath on the way up; on the way
 	# down, inside the hold's frame, they never reach for anything.
-	_animate(delta, flat, not _on_ramp)
+	body.floor_fn = Callable(self, "_stairs_feet") if is_instance_valid(_stairs_owner) else Callable()
+	_animate(delta, flat, not _on_ramp or is_instance_valid(_stairs_owner))
 	_view(delta, Basis.IDENTITY)
 
 	_scan()
@@ -1022,6 +1108,82 @@ func _tick_walk_p(delta: float) -> void:
 	# on foot, or not at all (`_ramp_floor`).
 	if target_jet and Sim.tapped(&"interact"):
 		board_requested.emit(target_jet)
+
+## Standing just inside a cabin's side door.
+func _near_door() -> bool:
+	if frame == null or not frame.has_meta("exit"):
+		return false
+	var ex: Dictionary = frame.get_meta("exit")
+	var half: Vector3 = frame.get_meta("half", Vector3.ONE)
+	var at := Vector3(-half.x + 0.45, position.y, (float(ex["z0"]) + float(ex["z1"])) * 0.5)
+	return position.distance_to(at) < 1.1
+
+## What a step costs: how high a floor can be stepped up onto, and how wide
+## he is against what stands in his way.
+const FRAME_STEP := 0.55
+const FRAME_R := 0.22
+
+## The floor at `p` in the frame for a man whose feet are at `y`, or -INF
+## where he cannot be: outside every floor, against the side of a step too
+## high to take, or inside something standing there. Each floor (`walk`) is
+## a box in x and z with its height running from y0 at z0 to y1 at z1.
+func _frame_floor(p: Vector3, y: float) -> float:
+	var best := -INF
+	for zd in frame.get_meta("walk"):
+		var z: Dictionary = zd
+		if p.x < float(z["x0"]) or p.x > float(z["x1"]) or p.z < float(z["z0"]) or p.z > float(z["z1"]):
+			continue
+		var span: float = maxf(float(z["z1"]) - float(z["z0"]), 0.001)
+		var f: float = lerpf(float(z["y0"]), float(z["y1"]), (p.z - float(z["z0"])) / span)
+		if f > y + FRAME_STEP:
+			# the side of a stair, at his height: a wall, not a way under it
+			if f < y + 1.9:
+				return -INF
+			continue
+		best = maxf(best, f)
+	if best == -INF:
+		return -INF
+	# no way in under a ceiling lower than he can bend to -- except through
+	# a doorway cut in the side, which is as high as a door
+	var in_door := false
+	if frame.has_meta("exit"):
+		var ex: Dictionary = frame.get_meta("exit")
+		var half: Vector3 = frame.get_meta("half", Vector3.ONE)
+		in_door = p.z > float(ex["z0"]) and p.z < float(ex["z1"]) and p.x < -half.x + 0.7
+	if not in_door and FlightDeck.roof_at(frame, p) - best < 1.40:
+		return -INF
+	# and the doorway is a wall with the door shut in it
+	if in_door and p.x < -frame.get_meta("half", Vector3.ONE).x - 0.02 and is_instance_valid(frame_owner) \
+			and not bool(frame_owner.get("cabin_door_open")):
+		return -INF
+	for sd in frame.get_meta("solid", []):
+		var c: Vector3 = sd[0]
+		var sz: Vector3 = sd[1]
+		if absf(p.x - c.x) < sz.x * 0.5 + FRAME_R and absf(p.z - c.z) < sz.z * 0.5 + FRAME_R \
+				and c.y + sz.y * 0.5 > best + 0.35 and c.y - sz.y * 0.5 < best + 1.7:
+			return -INF
+	return best
+
+## The step just taken, from `was`, held to the floors: slid along whatever
+## stopped it, or not taken. Returns the floor under him.
+func _frame_move(was: Vector3) -> float:
+	var f: float = _frame_floor(position, was.y)
+	if f > -INF:
+		return f
+	var px := Vector3(position.x, position.y, was.z)
+	var fx: float = _frame_floor(px, was.y)
+	if fx > -INF:
+		position = px
+		return fx
+	var pz := Vector3(was.x, position.y, position.z)
+	var fz: float = _frame_floor(pz, was.y)
+	if fz > -INF:
+		position = pz
+		return fz
+	position.x = was.x
+	position.z = was.z
+	var f0: float = _frame_floor(position, was.y)
+	return f0 if f0 > -INF else was.y
 
 ## Movement solved entirely in the hold's local space: flat floor at y = 0,
 ## walls at the hull, and the open ramp as the way out.
@@ -1041,21 +1203,35 @@ func _step_in_frame(delta: float) -> void:
 	if on_floor and Sim.tapped(&"jump"):
 		vel.y = JUMP * 0.7
 		on_floor = false
+	var was := position
 	position += vel * delta
-	# hull limits
 	var lim := frame_half.x - 0.35
-	position.x = clampf(position.x, -lim, lim)
-	position.z = maxf(position.z, -frame_half.z + 0.35)
+	var floor_y := 0.0
+	var zoned: bool = frame.has_meta("walk")
+	var on_ramp_now: bool = position.z > frame_half.z and is_instance_valid(frame_owner) \
+		and frame_owner.get("ramp_open")
+	if zoned and not on_ramp_now:
+		# Where the floor is: the hold, the stairs up to the flight deck, the
+		# deck itself, a cabin's aisle -- and what stands on them.
+		floor_y = _frame_move(was)
+	elif not zoned:
+		# hull limits
+		position.x = clampf(position.x, -lim, lim)
+		position.z = maxf(position.z, -frame_half.z + 0.35)
 	# The floor, and past the end of it the ramp going down: it was flat to
 	# the end of the ramp and then nothing, so a man walked out level into
 	# the air and dropped.
-	var floor_y := 0.0
 	if position.z > frame_half.z and is_instance_valid(frame_owner) and frame_owner.get("ramp_open"):
 		floor_y = -(position.z - frame_half.z) * tan(_ramp_tilt(frame, float(frame_owner.get("ramp_anim"))))
 		# and the ramp is narrower than the hold, and narrows as it goes
-		var rl: float = maxf(_ramp_half(frame, (position.z - frame_half.z) / (frame_half.z * 0.62),
+		var rl: float = maxf(_ramp_half(frame, (position.z - frame_half.z) / float(frame.get_meta("ramp_len", frame_half.z * 0.62)),
 			lim), 0.2)
 		position.x = clampf(position.x, -rl, rl)
+	# under something low he bends to it rather than putting his head through
+	body.in_stoop = FlightDeck.stoop_at(frame, position, floor_y) if zoned else 0.0
+	# down stairs he keeps his feet on them rather than stepping off each one
+	if on_floor and position.y > floor_y and position.y < floor_y + 0.35 and vel.y <= 0.0:
+		position.y = floor_y
 	if position.y <= floor_y:
 		position.y = floor_y
 		vel.y = 0.0
@@ -1063,16 +1239,35 @@ func _step_in_frame(delta: float) -> void:
 	else:
 		on_floor = position.y < floor_y + 0.02
 	rotation.y = yaw
+	# out of a side door: onto the stairs at it
+	if frame.has_meta("exit"):
+		var ex: Dictionary = frame.get_meta("exit")
+		if position.x < float(ex["x"]) and position.z > float(ex["z0"]) and position.z < float(ex["z1"]):
+			exit_frame(get_tree().current_scene)
+			return
+	# U by the captain's seat: into it, and the controls; at the door: shut
+	# it, or open it again. (Asked once: a tap is used up when it is read.)
+	var at_helm: bool = frame.has_meta("helm") and is_instance_valid(frame_owner) \
+		and position.distance_to(frame.get_meta("helm") as Vector3) < 1.3
+	var at_door: bool = _near_door() and is_instance_valid(frame_owner) \
+		and frame_owner.has_method("toggle_cabin_door")
+	if (at_helm or at_door) and Sim.tapped(&"interact"):
+		if at_helm:
+			seat_requested.emit(frame_owner)
+		else:
+			frame_owner.toggle_cabin_door()
+		return
 	# aft end: step off the open ramp
 	var ramp_open: bool = is_instance_valid(frame_owner) and frame_owner.get("ramp_open")
-	var aft := frame_half.z + (frame_half.z * 0.55 if ramp_open else 0.0)
+	var aft := frame_half.z + (float(frame.get_meta("ramp_len", frame_half.z * 0.62)) * 0.89 if ramp_open else 0.0)
 	if position.z > aft:
 		if ramp_open:
 			exit_frame(get_tree().current_scene)
 			return
 		position.z = aft
 	arms._fight(delta)
-	_animate(delta, flat, false)
+	body.floor_fn = Callable(self, "_frame_feet")
+	_animate(delta, flat, true)
 	_view(delta, frame.global_transform.basis.orthonormalized())
 	# G takes the gun station on a gunship. There is no key out of the hold:
 	# down the open ramp and off the end of it, as he came in.
@@ -1181,9 +1376,9 @@ var _rest_h := 0.0
 const REST_UP := 0.30
 const REST_DOWN := 0.20
 ## The eye over the top of what it is rested on, with the fore-end lying on it.
-const REST_OVER := 0.17
+const REST_OVER := 0.17 * Pilot.STATURE
 ## The crouched eye, in the body's frame: `Pilot._eye_target`.
-const CROUCH_EYE := 1.34
+const CROUCH_EYE := 1.34 * Pilot.STATURE
 
 ## Behind a sill, a wall top or a sandbag that is not quite where his kneeling
 ## eye puts the weapon, he kneels up or sinks down to lay it on top. Too high
@@ -1214,7 +1409,8 @@ func _rest_up(delta: float, g: Dictionary, moving: bool) -> void:
 	if prone and aiming and not dead and frame == null:
 		laid = true
 	_rest_h = move_toward(_rest_h, want, delta * 0.9)
-	body.in_rest = _rest_h
+	# his own frame is drawn at `Pilot.STATURE`: a world height in it is larger
+	body.in_rest = _rest_h / Pilot.STATURE
 	body.in_mount = laid
 
 func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
@@ -1385,6 +1581,18 @@ func _boom_end(pivot: Vector3, arm: Vector3) -> Vector3:
 		want = pivot.lerp(want, maxf(clear - 0.12, 0.08))
 	if frame == null:
 		want.y = maxf(want.y, Sim.height_at(want.x, want.z) + 0.25)
+	elif frame.has_meta("walk"):
+		# Inside an aircraft the boom stops at its walls. Two and a half
+		# metres back over the shoulder went through the cockpit bulkhead
+		# into the cabin, or out through the skin, and the view was a grey
+		# wall or the outside of the aeroplane.
+		var inv := frame.global_transform.affine_inverse()
+		var last: Vector3 = pivot
+		for k in range(1, 11):
+			var p: Vector3 = pivot.lerp(want, float(k) / 10.0)
+			if not Effects._in_walk(frame, inv * p) and not Effects._in_walk(frame, inv * p - Vector3(0, 0.6, 0)):
+				return pivot.lerp(last, 0.85) if k > 1 else pivot
+			last = p
 	return want
 
 func hit_radius() -> float:
@@ -1476,6 +1684,16 @@ func prompt() -> String:
 		if slots.has(id):
 			return "F   take the rounds from the %s" % String(Firearm.KIT[id]["name"])
 		return "F   swap for the %s" % String(Firearm.KIT[id]["name"])
+	if frame != null and frame.has_meta("helm") \
+			and position.distance_to(frame.get_meta("helm") as Vector3) < 1.3:
+		return "U   take the controls"
+	if frame != null and _near_door() and is_instance_valid(frame_owner):
+		return "U   %s the door" % ("shut" if bool(frame_owner.get("cabin_door_open")) else "open")
+	if frame != null and frame.has_meta("exit"):
+		var stairs_up: bool = is_instance_valid(frame_owner) and frame_owner.has_method("stairs_info") \
+			and not frame_owner.stairs_info().is_empty() and bool(frame_owner.get("cabin_door_open"))
+		return "out of the forward door and down the stairs" if stairs_up \
+			else "the cockpit is forward — U at the captain's seat"
 	if frame != null:
 		var way_out: String = "down the ramp to get out" if is_instance_valid(frame_owner) \
 			and frame_owner.get("ramp_open") else "ramp shut"

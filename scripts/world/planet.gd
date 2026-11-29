@@ -453,6 +453,11 @@ func follow(cam: Camera3D, terrain: Node, scenery: Node) -> void:
 	# reversed, so the far ground does not pay for it.
 	if cam.has_meta(&"near_need"):
 		cam.near = minf(cam.near, float(cam.get_meta(&"near_need")))
+		# ...but never so close that far over near passes what the light
+		# culler can take: a man on foot in an aircraft's cabin at 2400 m had
+		# a 374 km far plane over a 1 cm near one, the culler gave up
+		# ("create_frustum_points") and the cabin round him was not drawn.
+		cam.near = maxf(cam.near, cam.far / FAR_OVER_NEAR)
 	# riding a bullet: the chase camera's own planes (see `ChaseCamera`)
 	if cam.has_meta(&"ride_planes"):
 		var rp: Vector2 = cam.get_meta(&"ride_planes")
@@ -465,6 +470,9 @@ func follow(cam: Camera3D, terrain: Node, scenery: Node) -> void:
 		# Trees and streets are gone long before this, but the meshes are still
 		# being submitted; above the band there is no reason to submit them.
 		(scenery as Node3D).visible = not dormant
+
+## The most far over near the renderer's light culler survives: see `follow`.
+const FAR_OVER_NEAR := 1.0e7
 
 ## The part of the sheet the eye can see from where it is: the cap out to the
 ## horizon round the point under it, as u0, u1, v0, v1.

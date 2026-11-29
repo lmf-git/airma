@@ -187,6 +187,8 @@ func _joint(parent: Node3D, at: Vector3, nm: String) -> Node3D:
 	parent.add_child(n)
 	return n
 
+## How tall he is drawn against the rig's own measurements: see `build`.
+const STATURE := 0.94
 const SKIN := Color(0.72, 0.58, 0.48)
 const GLOVE := Color(0.20, 0.20, 0.22)
 const BOOT := Color(0.12, 0.12, 0.13)
@@ -194,6 +196,11 @@ const BOOT := Color(0.12, 0.12, 0.13)
 ## `suit` and `helmet` are what he is wearing; `patch` is a flash on each
 ## shoulder, which is how you tell whose side a man is on across a street.
 func build(suit := SUIT, helmet := HELMET, patch := Color(0, 0, 0, 0)) -> void:
+	# The rig is drawn at 1.91 m to the top of the helmet, eyes at 1.73; a
+	# man is nearer 1.80 and 1.65, and everything he stood beside -- a door,
+	# a hold, an aeroplane -- looked a size too small. Scaled as a whole so
+	# every limb, reach and pose keeps its proportions.
+	scale = Vector3.ONE * STATURE
 	hips = _joint(self, Vector3(0, 0.92, 0), "Hips")
 	# pelvis: a capsule lying across, flattened front to back
 	hips.add_child(_cap(0.12, 0.38, Vector3(0, 0.05, 0), suit, Vector3(1.0, 1.0, 0.78),
@@ -455,6 +462,21 @@ func pose_idle() -> void:
 	_rot(leg_r, 0, 0, 0)
 	_rot(shin_l, 0, 0, 0)
 	_rot(shin_r, 0, 0, 0)
+
+## Under way on his feet: the still part of it. The stride -- legs, pelvis,
+## shoulders, arms -- is laid over this by `_procedural_legs`.
+func _pose_move_base(jog: float) -> void:
+	_rot(hips, 0, 0, 0)
+	_rot(torso, -0.03 - 0.06 * jog, 0, 0)
+	_rot(head, 0.02 + 0.05 * jog, 0, 0)
+	_rot(arm_l, 0.06, 0, 0.12)
+	_rot(arm_r, 0.06, 0, -0.12)
+	_rot(fore_l, 0.30 + 0.25 * jog, 0, 0)
+	_rot(fore_r, 0.30 + 0.25 * jog, 0, 0)
+	_rot(leg_l, 0, 0, 0.02)
+	_rot(leg_r, 0, 0, -0.02)
+	_rot(shin_l, -0.1, 0, 0)
+	_rot(shin_r, -0.1, 0, 0)
 
 func pose_walk(t: float) -> void:
 	_gait(t, 5.4, 0.52, 1.25, 0.40, 0.05)
@@ -723,6 +745,11 @@ var in_crouch := false
 ## Crouched and resting the weapon on something: metres the kneeling body has
 ## come up (or down) to lay it on top. See `Walker._rest_up`.
 var in_rest := 0.0
+## Ducking under something low over his head -- a cockpit's overhead panel,
+## the curve of a fuselage -- 0 upright to 1 well bent, without going down
+## into a crouch: shoulders forward, head down, knees a little soft.
+var in_stoop := 0.0
+var _stoop_s := 0.0
 ## A pump being worked after a shot, 0 to 1 (-1 not), and whether this
 ## reload is from empty -- which ends with the charging handle pulled.
 var in_pump := -1.0
@@ -983,7 +1010,266 @@ func _eye_target() -> Vector3:
 	e = e.lerp(Vector3(0.0, 0.46, -0.10), prone_amount())
 	e.x += in_lean * 0.26
 	e.y -= absf(in_lean) * 0.04
+	# bent under a low ceiling the eye goes down and forward with the head
+	e.y -= STOOP_EYE_DOWN * _stoop_s
+	e.z -= STOOP_EYE_FWD * _stoop_s
 	return e
+
+## Stepping. Each foot is planted and the body goes over it, then it is
+## lifted and carried through to land ahead -- ahead along whichever way he
+## is going, so a step sideways is a step sideways and backwards is
+## backwards. Laid out in his own frame and put on the legs with the knee
+## IK; `_plant_feet` then fits them to the ground (or a stair's treads).
+##
+## One phase drives all of it -- the legs, the pelvis, the shoulders, the
+## arms -- so nothing swings out of time with the feet. A planted foot goes
+## back under him at exactly the speed he goes forward, so it does not skate:
+## how long it is down for (`duty`) is what makes a walk, a jog and a run.
+var _step_ph := 0.0
+var _step_dir := Vector3(0.0, 0.0, -1.0)
+## 0 standing to 1 under way: how much of the stride's swing is on the body.
+var _loco := 0.0
+## What the pelvis has to come down for the planted foot to be reached.
+var _drop := 0.0
+var _foot_pitch := [0.0, 0.0]
+var _foot_yaw := [0.0, 0.0]
+var _proc_on := false
+var _lock_on := false
+## The stride's numbers this frame, for the upper body.
+var _gait_k := {"jog": 0.0, "run": 0.0, "duty": 0.6, "fwd": 1.0}
+## How far down the hips come crouched, which the feet are raised by here
+## so that `_plant_feet` lowers the body to meet them.
+const CROUCH_DROP := 0.27
+## Where the hip joints are in the hips' frame, and the leg's reach with the
+## knee never quite locked.
+const HIP_AT := Vector3(0.11, -0.04, 0.0)
+const REACH := (LEG_1 + LEG_2) * 0.985
+
+func _procedural_legs(delta: float, speed: float) -> void:
+	var lm := Vector3(in_move.x, 0.0, -in_move.y)
+	if lm.length() < 0.05:
+		return
+	_proc_on = true
+	# turned by its angle: a slerp from straight ahead to straight back has no
+	# way round to go, and he backed away on feet still stepping forwards
+	var a_now: float = atan2(_step_dir.x, -_step_dir.z)
+	var a_want: float = atan2(lm.x, -lm.z)
+	var a_new: float = lerp_angle(a_now, a_want, _k(delta, 9.0))
+	_step_dir = Vector3(sin(a_new), 0.0, -cos(a_new))
+	var jog: float = clampf((speed - 2.4) / 1.4, 0.0, 1.0)
+	var run: float = clampf((speed - 4.8) / 2.4, 0.0, 1.0)
+	var fwd_part: float = maxf(-_step_dir.z, 0.0)
+	# steps a second: brisker the faster he goes, a little slower crouched
+	var cad: float = clampf(1.65 + 0.27 * speed, 1.8, 3.4) * (0.86 if in_crouch else 1.0) \
+		* lerpf(1.3, 1.0, fwd_part)
+	var cyc: float = speed * 2.0 / cad          # ground covered in a cycle (two steps)
+	# the planted foot can only go so far under him before the leg runs out;
+	# past that he is in the air between steps, which is a jog
+	# (sideways the legs open across him, which is less room than fore and aft)
+	var reach_run: float = (0.95 if in_crouch else 0.74) * lerpf(0.62, 1.0, fwd_part)
+	var duty: float = clampf(minf(lerpf(0.62, 0.38, jog), reach_run / maxf(cyc, 0.01)), 0.13, 0.66)
+	var span: float = duty * cyc                # how far a planted foot goes under him
+	_step_ph = fposmod(_step_ph + delta * cad * 0.5, 1.0)
+	_gait_ph = _step_ph * TAU
+	_gait_k = {"jog": jog, "run": run, "duty": duty, "fwd": fwd_part}
+	var lift_h: float = (lerpf(0.07, 0.15, jog) + 0.08 * run) * (0.8 if in_crouch else 1.0)
+	var raise: float = CROUCH_DROP if in_crouch else 0.0
+	var width: float = lerpf(0.105, 0.08, jog)
+	var tgt: Array = [Vector3.ZERO, Vector3.ZERO]
+	var down: Array = [false, false]
+	for i in 2:
+		var side: float = -1.0 if i == 0 else 1.0
+		var c: float = fposmod(_step_ph + 0.5 * float(i), 1.0)
+		var rel: float
+		var up := 0.0
+		var pitch := 0.0
+		var back := 0.0
+		if c < duty:
+			var s: float = c / duty
+			rel = lerpf(0.5, -0.5, s)
+			down[i] = true
+			# walking, the heel comes up and he rolls off the toe; running
+			# he is on the ball of the foot throughout
+			var heel: float = smoothstep(0.62, 1.0, s) * (1.0 - jog * 0.7)
+			up = 0.085 * heel
+			pitch = -0.55 * heel - 0.12 * run
+		else:
+			var u: float = (c - duty) / (1.0 - duty)
+			rel = lerpf(-0.5, 0.5, smoothstep(0.0, 1.0, u))
+			up = lift_h * sin(PI * pow(u, 0.8))
+			# a runner's heel comes up behind him before the knee drives through
+			# (high: low behind him, with the knee bent forward, he knelt)
+			var heel_up: float = maxf(run, jog * 0.45) * sin(PI * clampf(u / 0.6, 0.0, 1.0))
+			back = heel_up * 0.10
+			up += heel_up * 0.42
+			# toe down as it leaves, toe up to land on the heel
+			pitch = lerpf(-0.55 + 0.25 * jog, 0.22 * (1.0 - jog), smoothstep(0.05, 0.9, u))
+			up += 0.02 * maxf(pitch, 0.0)
+		# Going sideways each foot keeps to its own side, out as far as its
+		# share of the step needs, so they close up and open out again -- a
+		# shuffle -- and never cross. Held to its side instead, the trailing
+		# foot was dragged along the ground.
+		var lane: float = maxf(width, 0.05 + span * 0.5 * absf(_step_dir.x))
+		var p := Vector3(side * lane, SOLE + raise + up, 0.0) + _step_dir * (rel * span - back)
+		tgt[i] = p
+		_foot_pitch[i] = pitch
+	# The pelvis goes down as far as the planted leg needs to reach its foot
+	# -- lowest with the feet apart, highest passing over the one foot, which
+	# is the rise and fall of a walk -- and a runner sinks onto each landing.
+	var need := 0.0
+	for i in 2:
+		if not down[i]:
+			continue
+		var p: Vector3 = tgt[i]
+		var hip := Vector3(HIP_AT.x * (-1.0 if i == 0 else 1.0), HIP_Y + HIP_AT.y, 0.0)
+		var horiz: float = Vector2(p.x - hip.x, p.z - hip.z).length()
+		var v_need: float = sqrt(maxf(REACH * REACH - horiz * horiz, 0.04))
+		need = maxf(need, (hip.y - p.y) - v_need)
+		var c: float = fposmod(_step_ph + 0.5 * float(i), 1.0)
+		need = maxf(need, 0.0) + 0.035 * jog * sin(PI * c / duty)
+	_drop = lerpf(_drop, need, _k(delta, 30.0))
+	hips.position.y = HIP_Y - _drop
+	_loco_body(_loco)
+	var to_hips := hips.transform.affine_inverse()
+	_two_bone(leg_l, shin_l, to_hips * (tgt[0] as Vector3), LEG_1, LEG_2, Vector3(-0.14, 0.0, -1.0))
+	_two_bone(leg_r, shin_r, to_hips * (tgt[1] as Vector3), LEG_1, LEG_2, Vector3(0.14, 0.0, -1.0))
+	# what the pose blend carries on from when he stops
+	for n in [leg_l, leg_r, shin_l, shin_r]:
+		_blend[n] = (n as Node3D).quaternion
+
+## The stride on the top half, `w` of it: the pelvis over the planted foot,
+## dropping on the side that is swinging and turning with the leg that is
+## coming through; the shoulders turning back against it; the arms swinging
+## against the legs; a lean into the way he is going.
+func _loco_body(w: float) -> void:
+	if w < 0.005:
+		return
+	var jog: float = _gait_k["jog"]
+	var run: float = _gait_k["run"]
+	var duty: float = _gait_k["duty"]
+	var fwd: float = _gait_k["fwd"]
+	var u: float = _step_ph
+	var over_l: float = cos(TAU * (u - duty * 0.5))     # 1 over the left foot, -1 the right
+	var sway: float = -lerpf(0.032, 0.012, jog) * over_l * w
+	var roll: float = -lerpf(0.055, 0.035, jog) * over_l * w
+	var yaw: float = -lerpf(0.10, 0.17, jog) * fwd * cos(TAU * u) * w
+	var lean: float = (0.03 + 0.06 * jog + 0.06 * run) * lerpf(0.4, 1.0, fwd) * w
+	var steady: bool = has_gun() and _ready_s > 0.5
+	if steady:
+		lean *= 0.6
+	var axis: Vector3 = Vector3.UP.cross(_step_dir)
+	hips.position.x += sway
+	var tilt := Basis.IDENTITY
+	if axis.length() > 0.01:
+		tilt = Basis(axis.normalized(), lean)
+	hips.transform.basis = tilt * Basis(Vector3.UP, yaw) * Basis(Vector3.BACK, roll) * hips.transform.basis
+	# the shoulders against the hips: square to the front with a rifle up
+	torso.transform.basis = Basis(Vector3.UP, -yaw * (1.0 if steady else 1.7)) \
+		* Basis(Vector3.BACK, -roll * 0.9) * torso.transform.basis
+	head.transform.basis = Basis(Vector3.BACK, roll * 0.3) * head.transform.basis
+	if not has_gun():
+		var amp: float = lerpf(0.32, 0.75, jog) * fwd * w
+		var sw_l: float = -cos(TAU * u) * amp
+		arm_l.rotation.x += sw_l
+		arm_r.rotation.x -= sw_l
+		fore_l.rotation.x += maxf(sw_l, 0.0) * 0.6 + jog * 0.7 * w
+		fore_r.rotation.x += maxf(-sw_l, 0.0) * 0.6 + jog * 0.7 * w
+
+## Standing: each foot stays where it was put while he turns or shifts over
+## it, and when it has been left too far behind -- turned on the spot, or
+## just stopped from a walk -- it is picked up and put down where it belongs,
+## one foot at a time. Held where he stands (`_ref_xf`), so a man standing in
+## a flying aircraft's hold keeps his feet on its floor.
+var _lock: Array = [null, null]
+var _lock_yaw := [0.0, 0.0]
+var _lock_t := [-1.0, -1.0]
+var _lock_from: Array = [Vector3.ZERO, Vector3.ZERO]
+var _lock_from_yaw := [0.0, 0.0]
+
+func _ref_xf() -> Transform3D:
+	var p := get_parent()
+	if p is Node3D and p.get_parent() is Node3D:
+		return (p.get_parent() as Node3D).global_transform
+	return Transform3D.IDENTITY
+
+func _clear_locks() -> void:
+	_lock = [null, null]
+	_lock_t = [-1.0, -1.0]
+
+func _idle_feet(delta: float) -> void:
+	if not is_inside_tree():
+		return
+	_lock_on = true
+	var ref: Transform3D = _ref_xf()
+	var to_body: Transform3D = global_transform.affine_inverse() * ref
+	var to_ref: Transform3D = ref.affine_inverse() * global_transform
+	var body_yaw: float = (ref.basis.orthonormalized().inverse() * global_transform.basis.orthonormalized()).get_euler().y
+	var armed: bool = has_gun()
+	var rests: Array = [Vector3(-0.13, SOLE, -0.14), Vector3(0.14, SOLE, 0.10)] if armed \
+		else [Vector3(-0.11, SOLE, 0.0), Vector3(0.11, SOLE, 0.0)]
+	var feet: Array = [foot_l, foot_r]
+	var inv := global_transform.affine_inverse()
+	var to_hips := hips.transform.affine_inverse()
+	for i in 2:
+		var rest: Vector3 = rests[i]
+		if _lock[i] == null:
+			# from where the foot is now, so a stop finishes its step
+			var now: Vector3 = inv * (feet[i] as Node3D).global_position
+			now.y = SOLE
+			_lock[i] = to_ref * now
+			_lock_yaw[i] = body_yaw
+			_lock_t[i] = -1.0
+		var lb: Vector3 = to_body * (_lock[i] as Vector3)
+		if lb.distance_to(rest) > 0.9:
+			_lock[i] = to_ref * rest
+			_lock_yaw[i] = body_yaw
+			lb = rest
+		var fy: float = wrapf(float(_lock_yaw[i]) - body_yaw, -PI, PI)
+		if _lock_t[i] < 0.0:
+			var off: float = Vector2(lb.x - rest.x, lb.z - rest.z).length()
+			if (off > 0.12 or absf(fy) > 0.5) and _lock_t[1 - i] < 0.0:
+				_lock_t[i] = 0.0
+				_lock_from[i] = _lock[i]
+				_lock_from_yaw[i] = _lock_yaw[i]
+		var target: Vector3 = Vector3(lb.x, rest.y, lb.z)
+		var pitch := 0.0
+		if _lock_t[i] >= 0.0:
+			_lock_t[i] = float(_lock_t[i]) + delta / 0.24
+			var s: float = smoothstep(0.0, 1.0, minf(float(_lock_t[i]), 1.0))
+			var from_b: Vector3 = to_body * (_lock_from[i] as Vector3)
+			target = Vector3(lerpf(from_b.x, rest.x, s), rest.y + sin(PI * s) * 0.07, lerpf(from_b.z, rest.z, s))
+			fy = lerp_angle(wrapf(float(_lock_from_yaw[i]) - body_yaw, -PI, PI), 0.0, s)
+			pitch = -0.25 * sin(PI * s)
+			if float(_lock_t[i]) >= 1.0:
+				_lock[i] = to_ref * rest
+				_lock_yaw[i] = body_yaw
+				_lock_t[i] = -1.0
+				fy = 0.0
+		_foot_yaw[i] = fy
+		_foot_pitch[i] = pitch
+		if i == 0:
+			_two_bone(leg_l, shin_l, to_hips * target, LEG_1, LEG_2, Vector3(-0.14, 0.0, -1.0))
+		else:
+			_two_bone(leg_r, shin_r, to_hips * target, LEG_1, LEG_2, Vector3(0.14, 0.0, -1.0))
+	for n in [leg_l, leg_r, shin_l, shin_r]:
+		_blend[n] = (n as Node3D).quaternion
+
+const STOOP_EYE_DOWN := 0.26
+const STOOP_EYE_FWD := 0.16
+## Bend at the waist and the knees for `in_stoop`, over whatever stance the
+## legs are in. Not when he is already down in a crouch.
+func _stoop(delta: float) -> void:
+	_stoop_s = lerpf(_stoop_s, 0.0 if in_crouch else clampf(in_stoop, 0.0, 1.0), _k(delta, 7.0))
+	var s: float = _stoop_s
+	if s < 0.002:
+		return
+	hips.position.y -= 0.11 * s
+	torso.transform.basis = Basis(Vector3.RIGHT, -0.50 * s) * torso.transform.basis
+	head.transform.basis = Basis(Vector3.RIGHT, 0.28 * s) * head.transform.basis
+	for leg in [leg_l, leg_r]:
+		(leg as Node3D).rotation.x += 0.42 * s
+	for shin in [shin_l, shin_r]:
+		(shin as Node3D).rotation.x -= 0.85 * s
 
 func _k(delta: float, rate: float) -> float:
 	return 1.0 - exp(-delta * rate)
@@ -1024,11 +1310,22 @@ func animate(delta: float) -> void:
 	var backward: bool = absf(ang) > deg_to_rad(105.0)
 	if backward:
 		ang = wrapf(ang + PI, -PI, PI)
-	_hips_yaw = lerp_angle(_hips_yaw, clampf(-ang, -1.15, 1.15), _k(delta, 10.0))
+	# The hips turn a little into a forward diagonal and no further: the feet
+	# step whichever way he is going (`_procedural_legs`). Turned the whole
+	# way to face the direction of travel, a sidestep twisted him sixty
+	# degrees at the waist and the legs scissored across each other.
+	var hip_want: float = clampf(-ang * 0.5, -0.45, 0.45) if absf(ang) < 1.2 else 0.0
+	_hips_yaw = lerp_angle(_hips_yaw, hip_want, _k(delta, 8.0))
 	_phase += delta * clampf(speed / 4.2, 0.0, 2.2) * (-1.0 if backward else 1.0)
 
 	var armed: bool = has_gun()
 	var act: float = clampf(in_action_t, 0.0, 1.0)
+	_proc_on = false
+	_lock_on = false
+	var grounded: bool = in_air == 0 and in_action == "" and not in_prone
+	_loco = lerpf(_loco, 1.0 if (moving and grounded) else 0.0, _k(delta, 7.0))
+	if not moving:
+		_drop = lerpf(_drop, 0.0, _k(delta, 10.0))
 	var lying: bool = in_prone and in_action == "" and in_air == 0
 	_prone_s = move_toward(_prone_s, 1.0 if in_prone else 0.0,
 		delta / (PRONE_DOWN if in_prone else PRONE_UP))
@@ -1111,17 +1408,16 @@ func animate(delta: float) -> void:
 		pose_air(in_air > 0)
 		_gait_ph = 0.0
 	elif in_crouch:
-		if armed:
-			pose_kneel(_phase, moving)
+		# moving, the legs are stepped (`_procedural_legs`) over a still pose
+		if moving:
+			pose_crouch(_phase, false)
+		elif armed:
+			pose_kneel(_phase, false)
 		else:
-			pose_crouch(_phase, moving)
+			pose_crouch(_phase, false)
 		_gait_ph = _phase * 4.4
-	elif moving and speed > 6.2:
-		pose_run(_phase)
-		_gait_ph = _phase * 8.6
 	elif moving:
-		pose_walk(_phase * 1.5)
-		_gait_ph = _phase * 8.1
+		_pose_move_base(clampf((speed - 2.4) / 1.4, 0.0, 1.0))
 	else:
 		if armed:
 			pose_stance()
@@ -1199,7 +1495,19 @@ func animate(delta: float) -> void:
 		torso.transform.basis = Basis(Vector3.UP, -_hips_yaw + blade) \
 			* Basis(Vector3.RIGHT, look * _chest_follow(look)) * torso.transform.basis
 		head.transform.basis = Basis(Vector3.UP, -blade) * Basis(Vector3.RIGHT, look * 0.42)
+		if moving and in_air == 0 and in_action == "" and ps_l <= 0.0:
+			_procedural_legs(delta, speed)
+		else:
+			_loco_body(_loco)
+		if not moving and in_air == 0 and in_action == "" and not in_crouch and ps_l <= 0.0:
+			_idle_feet(delta)
+		else:
+			if not moving:
+				_clear_locks()
+		if moving:
+			_clear_locks()
 		_plant_feet(delta)
+		_stoop(delta)
 	if in_action == "slide":
 		hips.position.y = 0.36
 	# the eye settles to where this stance puts it, with only a breath of the
@@ -1407,6 +1715,10 @@ func _plant_feet(delta: float) -> void:
 	# their nominal height
 	# (the ankle rides half a boot above the sole)
 	var lift: float = SOLE - minf(a_l.y, a_r.y)
+	# stepping, the stride has put the pelvis where it goes (`_drop`): both
+	# feet off the ground between a runner's steps is not a reason to sink
+	if _proc_on:
+		lift = -(CROUCH_DROP if in_crouch else 0.0)
 	var g_l := 0.0
 	var g_r := 0.0
 	if in_foot_ik:
@@ -1418,7 +1730,7 @@ func _plant_feet(delta: float) -> void:
 	_pelvis = lerpf(_pelvis, lift + minf(minf(_g_l, _g_r), 0.0), _k(delta, 14.0))
 	# kneeling up, or down, to rest the weapon: the legs take it, the feet
 	# stay where they are
-	hips.position.y = HIP_Y + _pelvis + (in_rest if in_crouch else 0.0)
+	hips.position.y = HIP_Y + _pelvis - _drop + (in_rest if in_crouch else 0.0)
 	var to_hips := hips.transform.affine_inverse()
 	var swing_l: float = a_l.y + lift
 	var swing_r: float = a_r.y + lift
@@ -1428,15 +1740,31 @@ func _plant_feet(delta: float) -> void:
 	_two_bone(leg_r, shin_r, to_hips * a_r, LEG_1, LEG_2, Vector3(0.14, 0.0, -1.0))
 	# Flat on the ground when it is on the ground, toe down as it comes
 	# through the air.
-	var flat := global_transform.basis.orthonormalized() * Basis(Vector3.UP, _hips_yaw)
+	var gb: Basis = global_transform.basis.orthonormalized()
+	var fi := 0
 	for pair in [[foot_l, shin_l, swing_l], [foot_r, shin_r, swing_r]]:
 		var toe: float = -clampf(float(pair[2]) * 3.0, 0.0, 0.75)
-		var want: Basis = flat * Basis(Vector3.RIGHT, toe)
+		var fyaw: float = _hips_yaw
+		if _proc_on or _lock_on:
+			toe = float(_foot_pitch[fi])
+		if _lock_on:
+			fyaw = float(_foot_yaw[fi])
+		fi += 1
+		var want: Basis = gb * Basis(Vector3.UP, fyaw) * Basis(Vector3.RIGHT, toe)
 		(pair[0] as Node3D).transform.basis = \
 			(pair[1] as Node3D).global_transform.basis.orthonormalized().inverse() * want
 
 ## How far above or below his own origin the floor is at a point.
+## Where the floor is under a point, in the world, when he is standing on
+## something the ground does not know about -- a stair truck's treads, an
+## aircraft's deck: NAN for "the ground".
+var floor_fn: Callable
+
 func _floor_under(at: Vector3) -> float:
+	if floor_fn.is_valid():
+		var fy: float = floor_fn.call(at)
+		if not is_nan(fy):
+			return clampf(fy - global_position.y, -0.45, 0.45)
 	# What his body stands on, so the feet and the body agree: the drawn
 	# ground, not the sampled one, and a roof, a deck or the road up to one
 	# only if he could be standing on it. On the true ground his feet went

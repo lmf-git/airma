@@ -146,6 +146,9 @@ func do_aircraft_action(id: String) -> void:
 		"hover":
 			if world.player is PlayerHeli:
 				(world.player as PlayerHeli).toggle_hover_hold()
+		"cabindoor":
+			if is_instance_valid(world.player):
+				world.player.toggle_cabin_door()
 		"aphold":
 			world.player.set_autopilot("hold")
 		"aploiter":
@@ -456,7 +459,13 @@ func shell_input(e: InputEvent) -> void:
 				# On foot there is no aeroplane and no vehicle, but there is
 				# still the orbital picture to command. TAB used to do nothing
 				# at all out here.
-				world.actions.open_for_foot()
+				# Standing inside the aircraft he was flying: its autopilot too.
+				var w: Walker = world.walker
+				var aboard: Aircraft = null
+				if is_instance_valid(w) and w.frame != null and w.frame_owner == world.player \
+						and is_instance_valid(world.player):
+					aboard = world.player
+				world.actions.open_for_foot(aboard)
 			elif is_instance_valid(world.ship):
 				world.actions.open_for_vehicle(world.ship)
 			elif is_instance_valid(world.tank):
