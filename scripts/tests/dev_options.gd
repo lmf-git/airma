@@ -21,7 +21,11 @@ func parse_arg(a: String) -> bool:
 	elif a.begins_with("--sideview="):
 		# a camera off the player's left side at wheel height, DIST metres
 		# out: for photographing how an aeroplane sits on its gear
-		_side_dist = float(a.substr(11))
+		# (`=DIST,Z,H`: aimed Z metres along the body, H up, for a door)
+		var sv := a.substr(11).split(",")
+		_side_dist = float(sv[0])
+		if sv.size() >= 3:
+			_side_aim = Vector2(float(sv[1]), float(sv[2]))
 	elif a == "--nocockpit":
 		world._nocockpit = true
 	elif a == "--openbay":
@@ -390,6 +394,7 @@ func tick_spike_shot() -> void:
 
 var _side_dist := 0.0
 var _side_cam: Camera3D = null
+var _side_aim := Vector2(INF, INF)
 
 func tick_side_view() -> void:
 	if _side_dist <= 0.0 or not world.running or not is_instance_valid(world.player):
@@ -403,6 +408,13 @@ func tick_side_view() -> void:
 	var p: Node3D = world.player
 	var b: Basis = p.global_transform.basis
 	var ground: float = Sim.height_at(p.global_position.x, p.global_position.z)
+	if _side_aim.x != INF:
+		var at: Vector3 = p.global_position + b.z * _side_aim.x
+		at.y = ground + _side_aim.y
+		_side_cam.global_position = at - b.x * _side_dist + b.z * 0.01
+		_side_cam.look_at(at, Vector3.UP)
+		_side_cam.current = true
+		return
 	var eye: Vector3 = p.global_position - b.x * _side_dist
 	eye.y = ground + 1.0
 	_side_cam.global_position = eye

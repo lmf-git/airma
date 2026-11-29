@@ -162,6 +162,7 @@ func tick_main(delta: float) -> bool:
 	weapon_tests.tick_apkws(delta)
 	naval_tests.tick_carrier_conn(delta)
 	session_tests.tick_admin(delta)
+	session_tests.tick_ship(delta)
 	if session_tests.tick_restart(delta):
 		return true
 	naval_tests.tick_shiptest(delta)

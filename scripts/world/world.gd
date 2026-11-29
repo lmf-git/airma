@@ -73,6 +73,7 @@ const CINE_RADIUS := 7600.0
 const CINE_ALT := 1620.0
 const CINE_RATE := 0.008
 var preview: Node3D
+var preview_stage: PreviewStage
 var player: Aircraft
 var running := false
 var _preview_id := ""
@@ -355,9 +356,11 @@ func _ready() -> void:
 	# for the whole of world generation. Nothing should be rendering the world
 	# while the loading screen is up; it is made current when the menu is.
 
-	preview = Node3D.new()
-	preview.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-	add_child(preview)
+	# the turntable, in a world of its own over the planet (`PreviewStage`)
+	preview_stage = PreviewStage.new()
+	add_child(preview_stage)
+	preview = preview_stage.turntable
+	preview.visible = false
 	_stand_rig()
 
 	net = NetLink.new()
@@ -450,6 +453,7 @@ func _ready() -> void:
 	net.roster_changed.connect(session.offset_for_peer)
 	menu.mission_changed.connect(session.on_lobby_mission)
 	menu.mission_changed.connect(func(_m: String) -> void: controls.menu_refocus())
+	menu.jet_changed.connect(func(_id: String) -> void: controls.menu_pick_moved())
 	menu.town_changed.connect(func(_i: int) -> void: controls.menu_refocus())
 	menu.join_requested.connect(session.join_game)
 	menu.side_changed.connect(func(sd: int) -> void:
@@ -591,8 +595,6 @@ var _rig_y := 258.0
 
 func _stand_rig() -> void:
 	_rig_y = maxf(Sim.height_at(0.0, 0.0), Sim.sea_at(0.0, 0.0)) + RIG_CLEAR + 2.0
-	if preview != null:
-		preview.position = Vector3(0, _rig_y, 0)
 	if menu_cam != null:
 		menu_cam.position = Vector3(30, _rig_y + 5.5, -30)
 		menu_cam.look_at(Vector3(0, _rig_y, 0), Vector3.UP)
@@ -719,17 +721,12 @@ func _environment() -> void:
 
 # ---------------------------------------------------------------- preview
 func _set_preview(id: String) -> void:
-	# Asking to see a vehicle is what ends the flypast. Until then the hangar
-	# stands over the country with nothing on the turntable.
-	if not booting and is_instance_valid(sat_view) and sat_view.in_menu():
-		sat_view.end_menu(false)
-		_stand_rig()
-		menu_cam.current = true
-		preview.visible = true
-	elif not booting and cine_cam != null and cine_cam.current:
-		# The chart may have moved since the rig was stood up.
-		_stand_rig()
-		menu_cam.current = true
+	# Asking to see a vehicle puts it on the turntable. Until then the hangar
+	# stands over the country with nothing on show. The turntable is drawn
+	# over whatever the hangar is showing -- the planet from orbit, or the
+	# flypast off the round planet -- in a world of its own (`PreviewStage`):
+	# the view stays where it is and no ground has to be built behind it.
+	if not booting and not running:
 		preview.visible = true
 	if id == _preview_id:
 		return
@@ -749,12 +746,22 @@ func _set_preview(id: String) -> void:
 		# a ship on the turntable, scaled right down: they are enormous
 		var sh := Ship.new()
 		sh.setup(id.substr(4), 0)
-		sh.set_physics_process(false)
 		sh.remove_from_group("boardable")
 		sh.remove_from_group("hittable")
 		sh.remove_from_group("ships")
 		preview.add_child(sh)
+		# After she is in the tree, not before: becoming ready switches her
+		# physics back on, and her first tick floated her on the world's sea
+		# -- somewhere far below and away from the turntable -- which is why
+		# no ship was ever seen in the hangar.
+		sh.set_physics_process(false)
+		sh.set_process(false)
 		sh.position = Vector3(0, 0, 0)
+		sh.rotation = Vector3.ZERO
+		# no wake or funnel smoke on a turntable: a white smear beside her
+		for fx in sh.find_children("*", "GPUParticles3D", true, false) \
+				+ sh.find_children("*", "CPUParticles3D", true, false):
+			(fx as Node3D).visible = false
 		preview.scale = Vector3.ONE * (16.0 / maxf(float(Ship.KINDS[id.substr(4)]["len"]), 20.0))
 		return
 	if id.begins_with("veh:"):

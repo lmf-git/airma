@@ -564,6 +564,11 @@ func match_intro() -> void:
 	elif is_instance_valid(world.tank) and world.tank.is_inside_tree():
 		target = world.tank.global_position
 		follow = world.tank
+	elif is_instance_valid(world.ship) and world.ship.is_inside_tree():
+		# down to the ship you have the conn of, not the aeroplane left on
+		# the ramp at the field
+		target = world.ship.global_position
+		follow = world.ship
 	elif is_instance_valid(world.player):
 		target = world.player.global_position
 		# in the air it goes on flying while the view comes down to it
@@ -608,6 +613,17 @@ func menu_backdrop() -> bool:
 
 ## Where a mission picked in the hangar takes place, on the chart.
 func mission_target(mission: String) -> Vector3:
+	# A ship is crewed where the fleet lies, which is wherever the nearest
+	# deep water is, not on the field: the backdrop held over the runway and
+	# the ground got ready was the field's, a couple of hundred kilometres
+	# from where the match then began.
+	var picked := String(world.menu.jet_id) if is_instance_valid(world.menu) else ""
+	if picked.begins_with("sea:") and picked != "sea:carrier" \
+			and mission not in ["cqb", "ground", "arms", "range", "campaign", "launch", "moon"]:
+		var fy: FleetYard = world.fleet_yard
+		if fy.fleet_anchor.x == INF:
+			fy.fleet_anchor = fy.deep_water(Vector3(24000.0, 0.0, 1200.0))
+		return fy.fleet_anchor
 	if mission in ["cqb", "ground", "arms", "range"] and is_instance_valid(world.scenery) \
 			and not world.scenery.sites.is_empty():
 		var c: Vector2 = world.scenery.sites[clampi(CqbMatch.town, 0, world.scenery.sites.size() - 1)]["c"]
@@ -618,6 +634,18 @@ func mission_target(mission: String) -> Vector3:
 		return Vector3.ZERO
 	# the air starts, a few kilometres short of the field
 	return Vector3(-600.0, 0.0, 7000.0)
+
+## Where the backdrop was last sent, so a new pick only moves it when the
+## pick is somewhere else (a ship rather than an aeroplane).
+var _menu_target := Vector3.INF
+
+## A different vehicle picked in the hangar: the backdrop goes with it only if
+## it starts somewhere else. Every other pick keeps its turntable.
+func menu_pick_moved() -> void:
+	if world.running or not is_instance_valid(world.menu):
+		return
+	if mission_target(String(world.menu.mission_id)).distance_to(_menu_target) > 1000.0:
+		menu_refocus()
 
 ## The mission or the town in the hangar has changed: the backdrop goes to
 ## it (back from the turntable if that was up), and what can be got ready
@@ -630,6 +658,7 @@ func menu_refocus(glide := true) -> void:
 		return
 	var mission := String(world.menu.mission_id)
 	var target: Vector3 = mission_target(mission)
+	_menu_target = target
 	if not world.sat_view.in_menu():
 		world.preview.visible = false
 		world.sat_view.enter_menu()

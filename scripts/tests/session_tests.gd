@@ -14,6 +14,14 @@ func parse_arg(a: String) -> bool:
 		_obj_test = true
 	elif a == "--modetest":
 		_mode_test = true
+	elif a.begins_with("--admintype="):
+		# one aircraft of this type called in to land, logged down its final
+		_admin_test = true
+		_admin_type = a.substr(12)
+	elif a == "--overside":
+		_ship_test = true
+	elif a == "--admintrace":
+		_admin_trace = true
 	elif a.begins_with("--adminfrom="):
 		_admin_test = true
 		_admin_from = a.substr(12)
@@ -118,6 +126,13 @@ func _run_pause_test() -> void:
 var _admin_test := false
 var _admin_t := 0.0
 var _admin_from := ""
+var _admin_type := ""
+var _admin_gate := 0
+var _admin_last := ""
+var _admin_touched := false
+var _admin_vs := 0.0
+## --admintrace: the last forty-five metres, four times a second
+var _admin_trace := false
 
 func tick_admin(delta: float) -> void:
 	if _admin_test:
@@ -142,11 +157,20 @@ func tick_admin(delta: float) -> void:
 				print("[admin] player is now in: %s (aeroplane valid=%s active=%s)" % [
 					_admin_from, str(is_instance_valid(world.player)),
 					str(world.player.active) if is_instance_valid(world.player) else "-"])
-			world.admin.jet_id = "f16"
-			world.admin_desk.do_admin("flight")
+			world.admin.jet_id = "f16" if _admin_type == "" else _admin_type
+			world.admin_desk.do_admin("flight" if _admin_type == "" else "land")
+			if _admin_type != "":
+				var c: Aircraft = world.admin_desk.traffic[0]
+				print("[admin] base at %s yaw %.1f" % [str(world.base.global_position), rad_to_deg(world.base.global_rotation.y)])
+				print("[admin] %s called in %.1f km out at %.0f m, %.0f kt (ref %.0f kt)" % [
+					_admin_type, (c.global_position.z - Airbase.AIM_Z) / 1000.0,
+					c.global_position.y, c.linear_velocity.length() * 1.94384,
+					float(c.call("ref_speed_kt")) if c.has_method("ref_speed_kt") else 0.0])
 			if _admin_from != "":
 				world.admin_desk.do_admin("follow")     # and watch them, from wherever we are
 			print("[admin] called a flight of %d" % world.admin_desk.traffic.size())
+		elif _admin_type != "" and _admin_t > 3.0:
+			_admin_final()
 		elif _admin_t > 8.0 and fmod(_admin_t, 25.0) < delta:
 			for t in world.admin_desk.traffic:
 				if not is_instance_valid(t):
@@ -175,6 +199,110 @@ func tick_admin(delta: float) -> void:
 					flying += 1
 			print("[admin] after 210 s: %d on the ground, %d still flying" % [down, flying])
 			world.get_tree().quit()
+#endregion
+
+
+## One aeroplane down its final: speed against what it wants at a few
+## distances out, and how it ends (on the ground, gone round, or lost).
+func _admin_final() -> void:
+	var c: Aircraft = null
+	for t in world.admin_desk.traffic:
+		if is_instance_valid(t):
+			c = t
+	if c == null:
+		print("[admin] last seen: %s" % _admin_last)
+		print("[admin] RESULT: FAILED (the aircraft is gone)")
+		world.get_tree().quit()
+		return
+	# in the field's frame: the chart moves under a long run
+	var lp: Vector3 = world.base.global_transform.affine_inverse() * c.global_position
+	var d := lp.z - Airbase.AIM_Z
+	_admin_last = "z=%.0f agl=%.1f vs=%.1f kt=%.0f gnd=%s hp=%.0f" % [lp.z,
+		lp.y, c.linear_velocity.y,
+		c.ias * 1.94384, str(c.on_ground), c.health]
+	var agl_now := lp.y
+	if c.on_ground and not _admin_touched:
+		_admin_touched = true
+		print("[admin] touchdown at z=%.0f sinking %.1f m/s, %.0f kt" % [lp.z, -_admin_vs,
+			c.ias * 1.94384])
+	_admin_vs = c.linear_velocity.y
+	if _admin_trace and agl_now < 45.0 and fmod(_admin_t, 0.25) < 1.0 / 60.0:
+		print("[admin]   agl %5.1f vs %5.1f pitch %5.1f aoa %5.1f thr %.2f in_p %.2f kt %.0f" % [
+			agl_now, c.linear_velocity.y, rad_to_deg(asin(clampf(-c.global_transform.basis.z.y, -1, 1))),
+			rad_to_deg(c.aoa) if "aoa" in c else 0.0, c.throttle, c.in_pitch, c.ias * 1.94384])
+	var gates := [8000.0, 4000.0, 2000.0, 900.0]
+	var ref := float(c.call("ref_speed_kt")) if c.has_method("ref_speed_kt") else 0.0
+	if _admin_gate < gates.size() and d < gates[_admin_gate]:
+		print("[admin] %4.1f km  %4.0f kt (wants %4.0f)  y=%5.0f  thr=%.2f" % [
+			gates[_admin_gate] / 1000.0, c.ias * 1.94384, ref * 1.08, lp.y,
+			c.throttle])
+		_admin_gate += 1
+	if c.on_ground and c.linear_velocity.length() < 15.0:
+		print("[admin] down at z=%.0f after %.0f s" % [lp.z, _admin_t])
+		print("[admin] RESULT: %s" % ("ok" if lp.z > -1500.0 else "FAILED"))
+		world.get_tree().quit()
+	elif c.auto != "land" or _admin_t > 600.0:
+		print("[admin] RESULT: FAILED (auto=%s z=%.0f y=%.0f t=%.0f)" % [c.auto,
+			lp.z, lp.y, _admin_t])
+		world.get_tree().quit()
+
+#region --overside
+## --overside: start in a ship (`--preset=ramp --jet=sea:KIND`): where she is against the
+## field and what the chart is kept under, then over the side, and where the
+## man is a few seconds later against the sea and the seabed.
+var _ship_test := false
+var _ship_t := 0.0
+var _ship_step := 0
+var _ship_was: Ship = null
+
+func tick_ship(delta: float) -> void:
+	if not _ship_test or not world.running:
+		return
+	_ship_t += delta
+	var sh: Ship = world.ship
+	if _ship_step == 0 and _ship_t > 4.0:
+		_ship_step = 1
+		if not is_instance_valid(sh):
+			print("[ship] RESULT: FAILED (not at the conn of a ship)")
+			world.get_tree().quit()
+			return
+		var p := sh.global_position
+		print("[ship] %s at %s, %.0f km from the chart's middle; sea %.1f, seabed %.1f" % [
+			sh.kind, str(p.round()), Vector2(p.x, p.z).length() / 1000.0,
+			Sim.sea_surface(p.x, p.z), Sim.height_at(p.x, p.z)])
+		var subj: Node3D = world.chart_follow._chart_subject() if "chart_follow" in world else null
+		print("[ship] chart kept under: %s; fleet anchor %s" % [(String(subj.name) if subj != null else "-"), str(world.fleet_yard.fleet_anchor.round())])
+		_ship_was = sh
+		print("[ship] over the side at %.1f m/s, heading %.0f" % [sh.speed, rad_to_deg(sh.heading)])
+		world.crew.leave_ship()
+	elif _ship_step == 1 and is_instance_valid(_ship_was) and fmod(_ship_t, 5.0) < delta \
+			and is_instance_valid(world.walker):
+		print("[ship]   %.0f s: %.1f m/s, hull %.1f m from him" % [_ship_t, _ship_was.speed,
+			_ship_was.hull_distance(world.walker.global_position)])
+	elif _ship_step == 1 and _ship_t > 40.0:
+		_ship_step = 2
+		var w: Walker = world.walker
+		if not is_instance_valid(w):
+			print("[ship] RESULT: FAILED (no man after leaving the ship)")
+		else:
+			var q := w.global_position
+			var sea := Sim.sea_surface(q.x, q.z)
+			var bed := Sim.height_at(q.x, q.z)
+			print("[ship] man at y %.1f: sea %.1f, seabed %.1f, swimming=%s" % [q.y, sea, bed,
+				str(w.get("swimming"))])
+			var reach: Node = w.target_jet
+			if w.dead:
+				# the fleet is in a gun action at the start of a ship mission,
+				# and a man alongside a hull being shelled is in the blast
+				print("[ship] (he is dead: %s, from %s)" % [w.last_cause, str(w.last_attacker)])
+			var dd: float = _ship_was.hull_distance(q) if is_instance_valid(_ship_was) else -1.0
+			print("[ship] within reach to board: %s (hull %.1f m away)" % [(String(reach.name) if is_instance_valid(reach) else "nothing"), dd])
+			var ok := absf(q.y - sea) < 2.5 and bed < sea - 3.0 and reach is Ship
+			if w.dead:
+				print("[ship] RESULT: SKIPPED (killed in the fleet's gun action)")
+			else:
+				print("[ship] RESULT: %s" % ("ok" if ok else "FAILED"))
+		world.get_tree().quit()
 #endregion
 
 

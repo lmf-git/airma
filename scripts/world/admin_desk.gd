@@ -205,14 +205,29 @@ func call_traffic(id: String, what: String, slot: int) -> void:
 		craft.flaps = 1.0
 		craft.flap_anim = 1.0
 	else:
-		# spaced down the approach so a flight arrives in trail
-		var z: float = Airbase.AIM_Z + 12000.0 + float(slot) * 2600.0
-		craft.global_transform = Transform3D(Basis(),
-			Vector3(140.0, world._apron_y(140.0, z) + 640.0 + slot * 60.0, z))
-		craft.rotation = Vector3(deg_to_rad(-3.0), deg_to_rad(-1.2), 0.0)
-		var entry := 140.0
+		var entry := 70.0
 		if craft.has_method("ref_speed_kt"):
 			entry = float(craft.call("ref_speed_kt")) / 1.94384 * 1.35
+		# Far enough out for this type to slow down in, never closer than
+		# the twelve kilometres a fighter has always had, and spaced down the
+		# approach so a flight arrives in trail.
+		var out := 12000.0
+		if craft.has_method("final_length"):
+			out = clampf(float(craft.call("final_length", entry)), 12000.0, 40000.0)
+		var z: float = Airbase.AIM_Z + out + float(slot) * maxf(2600.0, entry * 30.0)
+		var dz := z - Airbase.AIM_Z
+		var up := (dz + Airbase.THRESH_BIAS) * tan(deg_to_rad(Airbase.GLIDE))
+		# In the field's own frame: it is not at sea level, nor at the origin.
+		var frame := world.base.global_transform if is_instance_valid(world.base) \
+			else Transform3D.IDENTITY
+		var at := Vector3(140.0, up + slot * 60.0, z)
+		var lean := Basis.from_euler(Vector3(deg_to_rad(-3.0), deg_to_rad(-1.2), 0.0))
+		craft.global_transform = frame * Transform3D(lean, at)
+		# never under the ground on the way in, whatever the slope says
+		var floor_y := Sim.height_at(craft.global_position.x, craft.global_position.z) + 150.0
+		if craft.global_position.y < floor_y:
+			craft.global_position.y = floor_y
+		craft.set("approach_base", world.base)
 		craft.linear_velocity = -craft.global_transform.basis.z * entry
 		craft.gear_down = true
 		craft.gear_anim = 1.0

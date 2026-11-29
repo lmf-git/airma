@@ -368,15 +368,17 @@ static func build(spec: Dictionary) -> Dictionary:
 		if sh.has("cabin"):
 			# on a hinge at its forward edge: shut in the skin in the air,
 			# swung out while the stairs are at it (`Aircraft._animate`)
-			var fl: float = float(sh["cabin"]["floor"])
-			var leaf := MeshKit.begin()
-			MeshKit.box(leaf, Vector3(0.10, 1.85, 0.85), Vector3(0.0, 0.0, 0.425))
-			var hinge_n := Node3D.new()
-			hinge_n.name = "CabinDoor"
-			hinge_n.position = Vector3(-dw + 0.05, fl + 0.95, dz - 0.425)
-			hinge_n.add_child(MeshKit.mi(MeshKit.finish(leaf, mat_paint), "Leaf"))
-			root.add_child(hinge_n)
-			out["cabin_door"] = hinge_n
+			# cut from the skin (`FlightDeck.zones`), so it is the shape of
+			# the hole it shuts, and the hole is really there when it is open
+			var dq: Array = zone_quads.get("cabin_door", [])
+			if not dq.is_empty():
+				var jamb := MeshKit.begin()
+				var hinge_n: Node3D = FlightDeck.build_cabin_door(dq, mat_paint,
+					MeshKit.mat(Color(0.80, 0.80, 0.78), 0.85, 0.0), jamb)
+				root.add_child(hinge_n)
+				root.add_child(MeshKit.mi(MeshKit.finish(jamb,
+					MeshKit.mat(Color(0.55, 0.56, 0.58), 0.6, 0.2)), "DoorFrame"))
+				out["cabin_door"] = hinge_n
 		else:
 			MeshKit.box(door, Vector3(0.10, 1.85, 0.85), Vector3(-dw + 0.05, cp["y"] - 1.35, dz))
 		var dmi := MeshKit.mi(MeshKit.finish(door,

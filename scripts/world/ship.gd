@@ -476,6 +476,15 @@ func _beam_at(stations: Array, at: float) -> float:
 	return float(stations[-1][1])
 
 ## Take the conn. Everything below is only run for the ship the player is on.
+## Seconds she lies stopped after her captain has gone over the side.
+var hove_to := 0.0
+
+## Where she comes to rest from here with the engines stopped: the way she
+## carries off at the rate `_tick_ship_p` takes it off her.
+func rest_point() -> Vector3:
+	var run: float = speed * speed / (2.0 * 0.55)
+	return global_position + Vector3(sin(heading), 0.0, -cos(heading)) * run
+
 func mount(on: bool) -> void:
 	occupied = on
 	# the AI captain stands down while somebody has the conn, and takes it back
@@ -883,6 +892,13 @@ func _pick_contact() -> Node3D:
 			continue
 		if ("team" in n) and int(n.team) == team:
 			continue
+		# The player on foot carries no team, so a friendly hull counted him
+		# hostile and shelled him: a man in the water alongside his own ship
+		# was killed by the patrol boat next to her. He is on side 0. And a
+		# man in the water is not a shore target for anybody: an enemy patrol
+		# boat seven kilometres off put a shell on a swimmer's head.
+		if n is Walker and (team == 0 or (n as Walker).swimming):
+			continue
 		if n.has_method("is_alive") and not n.is_alive():
 			continue
 		var d: float = global_position.distance_to((n as Node3D).global_position)
@@ -1215,6 +1231,18 @@ func get_velocity() -> Vector3:
 func is_alive() -> bool:
 	return alive
 
+## How far `p` is from her hull: the box from the keel to the deck edge, her
+## length and beam. Reach was measured to her middle less six metres, so on a
+## destroyer a man had to be inside her to be close enough to take the conn,
+## and one swimming alongside never was.
+func hull_distance(p: Vector3) -> float:
+	var kd: Dictionary = KINDS[kind]
+	var l: Vector3 = global_transform.affine_inverse() * p
+	var half := Vector3(float(kd["beam"]) * 0.5, 0.0, float(kd["len"]) * 0.5)
+	var lo := Vector3(-half.x, -float(kd["draught"]), -half.z)
+	var hi := Vector3(half.x, float(kd["free"]), half.z)
+	return (l - l.clamp(lo, hi)).length()
+
 func display_name() -> String:
 	return String(KINDS[kind]["name"])
 
@@ -1256,7 +1284,14 @@ func _tick_ship_p(delta: float) -> void:
 	_damage_control(delta)
 	_close_in(delta)
 	if occupied:
+		hove_to = 0.0
 		_conn(delta)
+	elif hove_to > 0.0:
+		# her captain went over the side: all stop, wheel amidships, and wait
+		# for him to come back aboard before the AI takes her on again
+		hove_to -= delta
+		telegraph = 0.0
+		helm = 0.0
 	elif ai and String(KINDS[kind]["class"]) != "civil":
 		_captain(delta)
 	if occupied or ai or remote_conn != 0:

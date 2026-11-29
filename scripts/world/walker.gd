@@ -27,6 +27,11 @@ const WALK := 4.0
 const RUN := 7.4
 const CROUCH := 2.1
 const GRAV := 18.0
+## Swimming: how far below the surface his feet hang when he floats (head
+## and shoulders out), and how fast he goes, and flat out.
+const SWIM_FEET := 1.35
+const SWIM := 1.4
+const SWIM_FAST := 2.2
 const JUMP := 6.6
 const MAG := 30
 const BASE_FOV := 74.0
@@ -315,6 +320,9 @@ var yaw := 0.0
 var pitch := 0.0
 var third := false
 var on_floor := true
+## In water too deep to stand in: afloat at the surface, slow, and nothing
+## that needs a floor -- no jumping, crouching, going prone or sprinting.
+var swimming := false
 var crouching := false
 var target_jet: Node = null
 var ammo := MAG
@@ -897,6 +905,7 @@ func _tick_walk_p(delta: float) -> void:
 		if not is_instance_valid(frame):
 			frame = null
 		else:
+			swimming = false
 			_step_in_frame(delta)
 			return
 	# Falling out of a transport: a few seconds of freefall, then the canopy.
@@ -920,7 +929,17 @@ func _tick_walk_p(delta: float) -> void:
 		return
 	var wish := _wish()
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
-	var crouch_tap: bool = Sim.tapped(&"crouch")
+	# Afloat where the water is over his head, and not still falling into it
+	# from above. He walked about on the seabed, with the sea forty metres
+	# over him, because nothing knew water was anything but a picture.
+	var sea_y: float = Sim.sea_surface(global_position.x, global_position.z)
+	var float_y: float = sea_y - SWIM_FEET
+	swimming = not chute and float_y > Sim.height_at(global_position.x, global_position.z) \
+		and global_position.y < float_y + 0.6
+	if swimming:
+		stance = 0
+		_slide = 0.0
+	var crouch_tap: bool = Sim.tapped(&"crouch") and not swimming
 	# Dropping out of a sprint is a slide: the legs go out from under him and
 	# he keeps the speed for a couple of paces, low, with the weapon coming up.
 	if crouch_tap and _sprint and on_floor and _slide <= 0.0:
@@ -930,7 +949,7 @@ func _tick_walk_p(delta: float) -> void:
 		Sfx.play_at(get_tree().current_scene, "land", global_position, -12.0, 0.8, 40.0)
 	elif crouch_tap:
 		stance = 0 if stance == 1 else 1
-	if Sim.tapped(&"prone") and on_floor and _grab_t < 0.0:
+	if Sim.tapped(&"prone") and on_floor and _grab_t < 0.0 and not swimming:
 		stance = 1 if stance == 2 else 2
 		Sfx.play_at(get_tree().current_scene, "cloth", global_position, -9.0, 0.7, 40.0)
 	# running is done standing up
@@ -973,6 +992,12 @@ func _tick_walk_p(delta: float) -> void:
 		speed *= 0.15
 	if chute:
 		speed = CHUTE_DRIFT          # under canopy you steer a drift, not a run
+	if swimming:
+		_sprint = false
+		var hard: bool = Sim.held(&"throttle_up") and not _winded
+		speed = SWIM_FAST if hard else SWIM
+		if hard and wish.length() > 0.1:
+			stamina = clampf(stamina - delta / 6.0, 0.0, 1.0)
 	var flat := Vector3(vel.x, 0, vel.z)
 	if chute:
 		# A canopy flies. It goes forward the way he is facing whether he
@@ -995,7 +1020,13 @@ func _tick_walk_p(delta: float) -> void:
 		flat = flat.lerp(wish * speed, clampf(delta * (13.0 if on_floor else 2.2), 0.0, 1.0))
 	vel.x = flat.x
 	vel.z = flat.z
-	vel.y -= GRAV * delta
+	if swimming:
+		# The water takes whatever he came in with and floats him back up to
+		# the surface: off the side of a ship he goes under, then comes up.
+		vel.y = lerpf(vel.y, (float_y - global_position.y) * 2.5, clampf(delta * 3.0, 0.0, 1.0))
+		_fall_peak = 0.0
+	else:
+		vel.y -= GRAV * delta
 	if chute:
 		# A canopy is a terminal velocity, not a force to fight: whatever the
 		# seat threw you out with bleeds away and you settle to a steady sink.
@@ -1008,7 +1039,7 @@ func _tick_walk_p(delta: float) -> void:
 		climb._take_ladder(near_ladder)
 		return
 	# Jump at something and he goes over it or up it rather than into it.
-	if on_floor and Sim.tapped(&"jump") and _grab_t < 0.0:
+	if on_floor and Sim.tapped(&"jump") and _grab_t < 0.0 and not swimming:
 		if stance > 0:
 			# getting up comes first
 			stance -= 1
@@ -1072,7 +1103,11 @@ func _tick_walk_p(delta: float) -> void:
 	var ramp_y: float = _ramp_floor(global_position)
 	_on_ramp = ramp_y > ground and ramp_y > -1e8
 	ground = maxf(ground, ramp_y)
-	if global_position.y <= ground:
+	if swimming and global_position.y > ground:
+		# afloat: no landing, and no fall to be hurt by
+		on_floor = true
+		_fall_peak = 0.0
+	elif global_position.y <= ground:
 		global_position.y = ground
 		if not on_floor and _fall_peak < -13.0 and not chute:
 			var hurt: float = (-_fall_peak - 13.0) * 7.5

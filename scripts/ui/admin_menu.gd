@@ -38,7 +38,7 @@ func close() -> void:
 func _build() -> Array:
 	return [
 		{"id": "type", "label": "Aircraft", "note": String(JetSpec.get_spec(jet_id)["name"])},
-		{"id": "land", "label": "Call one in to land", "note": "12 km final"},
+		{"id": "land", "label": "Call one in to land", "note": "12 km+ final"},
 		{"id": "flight", "label": "Call a flight of three", "note": "line astern"},
 		{"id": "takeoff", "label": "Send one off the runway", "note": "rolls and climbs"},
 		{"id": "follow", "label": "Camera follows the traffic",

@@ -71,6 +71,11 @@ func rechart(dir: Vector3) -> void:
 	for m in movers:
 		var p: Vector3 = (m as Node3D).global_position
 		was.append([Sim.chart_to_dir(p.x, p.z), p.y - Sim.sea_shell(p.x, p.z)])
+	# and the fleet's berth, which the next muster builds the carrier on
+	var fy: Variant = world.get("fleet_yard")
+	var berth_dir := Vector3.ZERO
+	if fy != null and (fy.fleet_anchor as Vector3).x < INF:
+		berth_dir = Sim.chart_to_dir(fy.fleet_anchor.x, fy.fleet_anchor.z)
 	# The chart's old frame, so the world's works can be carried across it.
 	var o0: Vector3 = Sim.chart_origin
 	var e0: Vector3 = Sim.chart_east
@@ -87,6 +92,9 @@ func rechart(dir: Vector3) -> void:
 		if is_instance_valid(ab2):
 			var bx: Transform3D = e[1]
 			ab2.transform = Sim.boot_affine(bx.origin) * bx
+	if berth_dir != Vector3.ZERO:
+		var bq: Vector2 = Sim.dir_to_chart(berth_dir)
+		fy.fleet_anchor = Vector3(bq.x, fy.fleet_anchor.y, bq.y)
 	for i in movers.size():
 		var m2: Node3D = movers[i]
 		var rec: Array = was[i]
@@ -121,8 +129,10 @@ func rechart(dir: Vector3) -> void:
 	var _rc_fixed := Time.get_ticks_msec()
 	_carry_fixed()
 	_rc_fixed = Time.get_ticks_msec() - _rc_fixed
-	# The ground is numbered in the same coordinates, so all of it is stale.
+	# The ground is numbered in the same coordinates, so all of it is stale --
+	# every chunk of it, including the ones whose keys are still wanted.
 	if is_instance_valid(world.terrain):
+		world.terrain.forget()
 		world.terrain.recentre(Vector3.ZERO, true)
 	var _rc_ground := Time.get_ticks_msec()
 	# ...and so is the map's close-in sheet, which is a picture of the country
@@ -204,6 +214,7 @@ func _settle_chart() -> void:
 	_chart_owed = false
 	_carry_fixed()
 	if is_instance_valid(world.terrain):
+		world.terrain.forget()
 		world.terrain.recentre(Vector3.ZERO, true)
 		world.terrain.rechart()
 	if is_instance_valid(world.map):
@@ -227,6 +238,19 @@ func _chart_subject() -> Node3D:
 		var ridden: Variant = (world.cam as Node).get("weapon_cam")
 		if ridden != null and is_instance_valid(ridden) and ridden is Icbm:
 			return ridden
+	# Whatever is being crewed. A ship start leaves the aeroplane parked on the
+	# field and puts you at the conn of a ship that can be a couple of hundred
+	# kilometres away; the chart stayed under the aeroplane, so it was never
+	# moved under her and the ground and sea she was on were built for a
+	# point she was nowhere near. A man on foot or a tank went the same way.
+	if is_instance_valid(world.ship) and world.ship.is_inside_tree():
+		return world.ship
+	if is_instance_valid(world.carrier) and world.carrier.occupied:
+		return world.carrier
+	if world.on_foot and is_instance_valid(world.walker) and world.walker.is_inside_tree():
+		return world.walker
+	if is_instance_valid(world.tank) and world.tank.is_inside_tree():
+		return world.tank
 	if is_instance_valid(world.player):
 		return world.player
 	return null

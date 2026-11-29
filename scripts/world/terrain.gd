@@ -1159,6 +1159,37 @@ func _check_leaf(cd: int, cx: int, cz: int, flat: PackedInt32Array, at: int,
 				print("[nb] leaf d%d at %d,%d side %d: lookup says %d, descent says %d" % [
 					cd, cx, cz, ci, flat[at + 8 + ci], descent])
 
+## Throw away every chunk there is: live, standing in for a replacement, on
+## the shelf, queued or out with the pool. For when the chart has moved.
+##
+## A chunk is keyed by where it is on the chart, and its heights are those of
+## whatever ground was under that spot when it was built. Move the chart and
+## the same key is somewhere else on the planet -- but nothing said so, and a
+## chart move only rebuilt the keys it no longer wanted. Moving the chart from
+## the field to a ship two hundred kilometres out put her at the middle of the
+## chart, where the field had been, so the same keys were wanted and the
+## field's snowfields and hills were left standing over her sea with the hull
+## under them. Anything taken back off the shelf after a move was the same.
+func forget() -> void:
+	if _batch_id != -1:
+		if not _batch_done:
+			WorkerThreadPool.wait_for_group_task_completion(_batch_id)
+		_batch_id = -1
+		_batch_done = false
+	_batch = []
+	_batch_out = []
+	for d in [_live, _retire, _cache]:
+		for n in (d as Dictionary).values():
+			if is_instance_valid(n):
+				(n as MeshInstance3D).visible = false
+				(n as Node).queue_free()
+		(d as Dictionary).clear()
+	_retire_key.clear()
+	_cache_age.clear()
+	_pending.clear()
+	_want_keys = {}
+	_centre = Vector3(1e12, 0.0, 1e12)
+
 ## Move the viewer. Cheap when nothing has changed: the wanted set is compared
 ## against what is live and only the difference is touched. Because the tree is
 ## anchored to the world and not to the eye, "nothing has changed" is the

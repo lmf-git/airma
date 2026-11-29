@@ -233,7 +233,11 @@ func spawn_walker(at: Vector3, thrown := Vector3.ZERO) -> void:
 	world.walker.name = "Walker"
 	world.add_child(world.walker)
 	if thrown == Vector3.ZERO:
-		world.walker.global_position = Vector3(at.x, Sim.height_at(at.x, at.z), at.z)
+		# on the ground, or afloat where there is water over it: put down
+		# "on the ground" at sea was on the seabed
+		var y: float = maxf(Sim.height_at(at.x, at.z),
+			Sim.sea_surface(at.x, at.z) - Walker.SWIM_FEET)
+		world.walker.global_position = Vector3(at.x, y, at.z)
 	else:
 		world.walker.global_position = at
 		world.walker.vel = thrown
@@ -402,7 +406,18 @@ func leave_ship() -> void:
 	if world.net != null and world.net.active:
 		world.net.ships.take_conn(world.ship.fleet_idx, false)
 	world.stow_pod()
-	var at: Vector3 = world.ship.global_position
+	# Over the side, to port, and into the water alongside her. He was put
+	# twelve metres over her middle, fell through a deck that is not a floor,
+	# and went on down to the seabed and walked about on it.
+	# She heaves to for him -- the AI captain took her straight on at
+	# whatever speed she was making, and she was out of reach in seconds --
+	# and he is put where she will come to rest, so she drifts up alongside.
+	var sh: Ship = world.ship
+	sh.hove_to = 180.0
+	var beam: float = float(Ship.KINDS[sh.kind]["beam"])
+	var rest: Vector3 = sh.rest_point()
+	var at: Vector3 = rest + sh.global_transform.basis * Vector3(-(beam * 0.5 + 3.0), 0.0, 0.0)
+	at.y = Sim.sea_surface(at.x, at.z) + 0.5
 	world.hud.ship = null
 	world.map.ship = null
 	world.ship = null
@@ -413,7 +428,7 @@ func leave_ship() -> void:
 	# parked on the apron. Handing over the conn put you in a jet you were not
 	# in and could not fly. Leaving a tank has never done this because it does
 	# not touch the camera at all.
-	spawn_walker(at + Vector3(0, 12.0, 0))
+	spawn_walker(at)
 
 ## Take the conn of the carrier. She is not a `Ship` -- she has no gun, no
 ## tubes and a deck instead -- so she gets her own pair rather than being bent

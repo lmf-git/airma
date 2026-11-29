@@ -113,13 +113,10 @@ func parse() -> void:
 		"hangar":
 			world.menu.visible = false
 			world._set_preview(world.menu.jet_id)
-			world.menu_cam.current = true
 			world.preview.visible = true
 			world.spin = false
 			world.preview.rotation.y = deg_to_rad(215.0)
-			world._stand_rig()
-			world.menu_cam.position = Vector3(13, world._rig_y + 3.5, -15)
-			world.menu_cam.look_at(Vector3(0, world._rig_y + 0.4, 0), Vector3.UP)
+			world.preview_stage.frame(Vector3(13, 3.5, -15), Vector3(0, 0.4, 0))
 			world.shot_frames = 20
 		_:
 			var parts := preset.split(":")

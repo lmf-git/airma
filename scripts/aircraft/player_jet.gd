@@ -218,6 +218,36 @@ func ref_speed_kt() -> float:
 	var v_stall := sqrt(2.0 * w / (1.225 * spec["wing_area"] * maxf(cl_max, 0.4)))
 	return v_stall * 1.3 * 1.94384
 
+## Kilometres of final this aeroplane needs to come down from `entry_ms` to
+## its approach speed, with gear and flap out and the throttle closed, on the
+## three degree slope.
+##
+## Clean drag is all a heavy has to slow down with, and the slope is pushing it
+## along at g sin 3: an airliner loses a knot in the time a fighter loses five.
+## A twelve kilometre final for everything gave the fighters plenty and put the
+## transports over the fence still forty knots fast.
+func final_length(entry_ms: float) -> float:
+	var want: float = ref_speed_kt() * 1.08 / 1.94384 + 2.0
+	var g := 9.81
+	var gam := deg_to_rad(Airbase.GLIDE)
+	var w := mass * g * cos(gam)
+	var s_area: float = spec["wing_area"]
+	var k := 1.0 / (PI * float(spec["aspect"]) * float(spec["oswald"]))
+	var v := entry_ms
+	var run := 0.0
+	const DT := 0.25
+	while v > want and run < 60000.0:
+		var q := 0.6125 * v * v
+		var cl := w / (q * s_area)
+		var cd: float = float(spec["cd0"]) + cl * cl * k + 0.054
+		var a := q * s_area * cd / mass - g * sin(gam)
+		if a <= 0.02:
+			return 60000.0
+		v -= a * DT
+		run += v * DT
+	# and settled at it a few kilometres before the threshold, not on it
+	return run + 4000.0
+
 ## How many T presses actually reached the handler, for the harness.
 var lock_presses_seen := 0
 
@@ -570,9 +600,33 @@ func _hold(alt: float, hdg_deg: float, spd: float) -> void:
 	_hold_pitch(want_pitch, hdg_deg)
 	throttle = clampf(0.45 + (spd - linear_velocity.length()) * 0.02, 0.0, 1.0)
 
+## The field this approach is flown to: whoever called the aircraft in sets
+## it, and otherwise it is the home aerodrome.
+var approach_base: Node3D = null
+## The sink rate the flare began from; negative until it has.
+var _flare_sink := -1.0
+
+## Where the runway is, as a transform: the approach is flown in its frame.
+##
+## It was flown in the world's. That is the same thing only while the field is
+## at sea level, and they no longer are: every one stands on its own ground. At
+## a field three hundred metres up the slope "three degrees to the threshold"
+## was aimed at a point three hundred metres under the concrete, so the traffic
+## came down through the hills short of the runway at full descent rate.
+func _approach_frame() -> Transform3D:
+	if not is_instance_valid(approach_base):
+		var sc := get_tree().current_scene
+		var b: Variant = sc.get("base") if sc != null else null
+		approach_base = b as Node3D if b is Node3D else null
+	if is_instance_valid(approach_base):
+		return approach_base.global_transform
+	return Transform3D.IDENTITY
+
 ## Fly the 3 degree slope to runway 36 and flare.
 func _fly_approach() -> void:
-	var p := global_position
+	var frame := _approach_frame()
+	var p: Vector3 = frame.affine_inverse() * global_position
+	var lv: Vector3 = frame.basis.inverse() * linear_velocity
 	var d := Vector2(p.x, p.z - Airbase.AIM_Z).length()
 	gear_down = true
 	flaps = 1.0
@@ -582,7 +636,7 @@ func _fly_approach() -> void:
 		airbrake = true
 		in_pitch = clampf(0.3 - linear_velocity.length() * 0.006, -0.3, 0.4)
 		in_roll = 0.0
-		in_yaw = clampf(-p.x * 0.04 - linear_velocity.x * 0.15, -0.5, 0.5)
+		in_yaw = clampf(-p.x * 0.04 - lv.x * 0.15, -0.5, 0.5)
 		return
 	# The slope is referenced to the threshold, not to the aiming point. Flown
 	# straight at the aim point the aeroplane is only eighteen metres up three
@@ -603,16 +657,31 @@ func _fly_approach() -> void:
 	# proportional to height arrives at the ground promptly and still touches
 	# down at half a metre a second.
 	var flaring := p.y < 26.0
+	var want_pitch := clampf((want_vs - lv.y) * 1.1 + 3.0, -6.0, 11.0)
 	if flaring:
 		# Begun higher and shallower than it was. At 18 m the old law commanded
 		# the eight metres a second the aeroplane was already doing, so there
 		# was nothing left to arrest and a fighter arrived at 7.9 m/s — a hard
 		# landing every time. Starting at 26 m with a gentler gradient gives the
 		# elevator, which is clamped at eleven degrees, time to do the work.
-		want_vs = -maxf(0.55, p.y * 0.28)
-	var want_pitch := clampf((want_vs - linear_velocity.y) * 1.1 + 3.0, -6.0, 11.0)
-	var hdg_err := clampf(-p.x * 0.10 - linear_velocity.x * 0.6, -14.0, 14.0)
-	_hold_pitch(want_pitch, hdg_err)
+		#
+		# Never more sink than it came down the slope with, and steered from
+		# the attitude it has. The flare asked for 0.28 m/s per metre of height
+		# -- seven at the top, more than a slow approach is doing -- around a
+		# fixed three degrees: a delta riding the slope at nine and a half
+		# degrees nose up was pushed over to one, sank at seven and a half,
+		# and was still sinking at seven when it reached the runway.
+		if _flare_sink < 0.0:
+			_flare_sink = maxf(-lv.y, 0.55)
+		want_vs = -clampf(p.y * 0.28, 0.55, _flare_sink)
+		want_pitch = clampf(_pitch_deg() + (want_vs - lv.y) * 2.0, -2.0, 11.0)
+	else:
+		_flare_sink = -1.0
+	# a heading off the runway's centreline, then turned into the world's
+	var hdg_err := clampf(-p.x * 0.10 - lv.x * 0.6, -14.0, 14.0)
+	var steer: Vector3 = frame.basis * Vector3(sin(deg_to_rad(hdg_err)), 0.0,
+		-cos(deg_to_rad(hdg_err)))
+	_hold_pitch(want_pitch, rad_to_deg(atan2(steer.x, -steer.z)))
 	# Approach speed comes from the airframe, not a number. A fixed 160 kt was
 	# fine for one weight and wrong for every other: fly a light jet at it and
 	# there is so much surplus lift that it climbs away at idle rather than

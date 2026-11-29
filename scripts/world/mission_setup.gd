@@ -317,6 +317,15 @@ func setup_ramp() -> void:
 			pick.global_position = Vector3(at.x, Sim.sea_surface(at.x, at.z), at.z)
 		world._ship_kind = ""
 		world.crew.enter_ship(pick)
+		# The chart under her now, on the way in, rather than whenever the
+		# view first got far enough from the field to notice: she can be a
+		# couple of hundred kilometres out, and the ground and the sea there
+		# were the far edge of a chart built for the runway. One rebuild here,
+		# before the satellite view comes down to her, not a stall at the end
+		# of it.
+		var sp: Vector3 = pick.global_position
+		if Sim.globe and Vector2(sp.x, sp.z).length() > 5000.0:
+			world.chart_follow.rechart(Sim.chart_to_dir(sp.x, sp.z))
 		return
 	if world.arty_test != "" and world._drive_kind == "":
 		world._drive_kind = world.arty_test

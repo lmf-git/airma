@@ -17,6 +17,8 @@ extends RefCounted
 const RING := 24
 ## How far in from the skin the flight deck's lining sits.
 const LINING := 0.06
+## How high the airliner's door goes above the cabin floor.
+const DOOR_HEAD := 1.95
 
 # ---------------------------------------------------------------- geometry
 ## Where on its ring a point of the skin lies, in degrees: 0 out along the
@@ -74,6 +76,27 @@ static func zones(spec: Dictionary) -> Array:
 				"hinge": float(d[2]), "stay": true, "angle": float(bay["door_angle"]),
 				"top": float(bay.get("well_top", pv.y + 0.6))})
 			di += 1
+	# The airliner's forward door, on the left: the skin panels from its sill
+	# to its head, taken out of the skin and hung on a hinge as the door
+	# itself (`build_cabin_door`). A flat board laid against an uncut skin
+	# showed a gap round its curved edge when shut, and when open the skin
+	# was still there behind it -- one sided, so from inside it was not and
+	# you saw out, and from outside you saw a painted wall.
+	if sh.has("cabin"):
+		var cab: Dictionary = sh["cabin"]
+		var dz0: float = cab["door"][0]
+		var dz1: float = cab["door"][1]
+		var sec: Array = JetFactory._section_at(sh["sections"], (dz0 + dz1) * 0.5)
+		var fl: float = cab["floor"]
+		var band := []
+		for y in [fl + DOOR_HEAD, fl - 0.2]:
+			var x: float = -JetFactory._half_width(sec, y, 0.0)
+			var a: float = panel_angle(Vector3(x, y, sec[0]), sh["sections"])
+			# on a ring panel's edge, so the cut runs along the skin's own lines
+			var step := 360.0 / float(RING)
+			band.append(roundf(a / step) * step)
+		out.append({"kind": "cabin_door", "id": "cabin_door", "z0": dz0, "z1": dz1,
+			"a0": float(band[0]), "a1": float(band[1])})
 	var gear: Array = spec["gear"]
 	for gi in gear.size():
 		var g: Dictionary = gear[gi]
@@ -498,9 +521,13 @@ static func build_cabin(root: Node3D, spec: Dictionary, stations: Array) -> Node
 				r[k] = r[k] + to_l
 			rings.append(r)
 	var lst := MeshKit.begin()
+	# open where the skin is: the same panels the door was cut from, a lining's
+	# depth in, so the doorway is one hole through both and not two that
+	# nearly line up
+	var door_zone: Array = zones(spec).filter(func(zz): return String(zz["kind"]) == "cabin_door")
 	var held := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3, _n: Vector3) -> bool:
-		var m: Vector3 = (a + b + c + d) * 0.25
-		return m.z > dz0 and m.z < dz1 and m.x < 0.0 and m.y > -0.2 and m.y < 1.95
+		var m: Vector3 = (a + b + c + d) * 0.25 - to_l
+		return zone_at(door_zone, m, stations, LINING) >= 0
 	MeshKit.loft(lst, rings, Vector3.ZERO, false, false, true, held)
 	var door_w: float = float(cab.get("cockpit_door", 0.40))
 	bulkhead(lst, rings[0], Vector3(0, 0, 1), [-door_w, door_w, 1.95])
@@ -898,6 +925,55 @@ static func _tube(st: SurfaceTool, a: Vector3, b: Vector3, r0: float, r1: float,
 	for i in range(1, seg - 1):
 		MeshKit.tri_n(st, ra[0], ra[i], ra[i + 1], -ax)
 		MeshKit.tri_n(st, rb[0], rb[i], rb[i + 1], ax)
+
+# ------------------------------------------------------------ cabin door
+## The airliner's door: the skin panels cut out for it (`zones`), painted
+## outside and lined inside, on a hinge just outboard of its forward edge.
+## Its jamb, the skin's edge back to the lining all round the opening, goes in
+## `jamb`. Returns the hinge node, which `Aircraft._animate` swings by its y.
+static func build_cabin_door(qs: Array, mat_paint: Material, mat_in: Material,
+		jamb: SurfaceTool) -> Node3D:
+	var uses := {}
+	for q in qs:
+		for e in 4:
+			var k := _ekey(q[e], q[(e + 1) % 4])
+			uses[k] = int(uses.get(k, 0)) + 1
+	var lo := Vector3(INF, INF, INF)
+	var hi := Vector3(-INF, -INF, -INF)
+	for q in qs:
+		for e in 4:
+			lo = lo.min(q[e])
+			hi = hi.max(q[e])
+	var hinge := Node3D.new()
+	hinge.name = "CabinDoor"
+	# outboard of the skin at the forward edge, so the leaf swings clear of
+	# the frame rather than through it
+	hinge.position = Vector3(lo.x - 0.03, (lo.y + hi.y) * 0.5, lo.z)
+	var h: Vector3 = hinge.position
+	var ost := MeshKit.begin()
+	var ist := MeshKit.begin()
+	var depth := LINING
+	for q in qs:
+		var n: Vector3 = q[4]
+		var o: Vector3 = n * depth
+		MeshKit.quad_n(ost, q[0] - h, q[1] - h, q[2] - h, q[3] - h, n)
+		MeshKit.quad_n(ist, q[0] - h - o, q[1] - h - o, q[2] - h - o, q[3] - h - o, -n)
+		for e in 4:
+			var a: Vector3 = q[e]
+			var b: Vector3 = q[(e + 1) % 4]
+			if int(uses[_ekey(a, b)]) > 1:
+				continue
+			var cen: Vector3 = (q[0] + q[1] + q[2] + q[3]) * 0.25
+			var out_n: Vector3 = (a + b) * 0.5 - cen
+			out_n = (out_n - n * out_n.dot(n)).normalized()
+			# the leaf's own edge, and the frame round the hole facing into it
+			MeshKit.quad_n(ist, a - h, b - h, b - h - o, a - h - o, out_n)
+			MeshKit.quad_n(jamb, b, a, a - o, b - o, -out_n)
+	hinge.add_child(MeshKit.mi(MeshKit.finish(ost, mat_paint), "Leaf"))
+	var imi := MeshKit.mi(MeshKit.finish(ist, mat_in), "LeafInner")
+	imi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	hinge.add_child(imi)
+	return hinge
 
 # -------------------------------------------------------------- gear wells
 ## A gear door: the skin panels of its zone, hinged along the zone's keel or
