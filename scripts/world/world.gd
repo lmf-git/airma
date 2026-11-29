@@ -1018,7 +1018,8 @@ func _tick_world(delta: float) -> void:
 		# The shell takes its weather from the same preset the sky does, so
 		# "overcast" means the same thing to both.
 		if is_instance_valid(clouds):
-			clouds.apply(weather.cloud_cover(), weather.cloud_density(), _sun)
+			clouds.apply(weather.cloud_cover(), weather.cloud_density(), _sun,
+				weather.daylight(), weather.twilight())
 		# The rim, the sky dome and the terminator all follow the sun.
 		if is_instance_valid(atmo):
 			if is_instance_valid(_sun):
@@ -1095,16 +1096,20 @@ func _start(id: String, mission: String) -> void:
 	# on an empty range: no column, no shipping, nothing on the map worth a
 	# fire mission. The strike range has nothing that shoots back at anybody,
 	# which suits a gun or a launcher as well as it does a jet.
-	var keep := mission == "strike" or mission in ["ground", "arms"]
+	# A campaign mission says for itself what it is played in, whatever the
+	# hangar has picked.
+	if mission == "campaign":
+		id = Campaign.vehicle_of(Campaign.pick)
+	var keep := mission == "strike" or mission in ["ground", "arms", "campaign"]
 	# "foot" is a choice in the modes that are fought over a town: no vehicle
 	_cqb_on_foot = id == "foot" or mission in ["cqb", "range"]
 	# ON FOOT in a mode flown from the field: on the flight line beside the
 	# aeroplane, the way the ramp walk starts. It was not on offer at all.
-	var foot_at_field: bool = id == "foot" and mission not in ["cqb", "ground", "arms", "range", "ramp"]
+	var foot_at_field: bool = id == "foot" and mission not in ["cqb", "ground", "arms", "range", "ramp", "campaign"]
 	if id == "foot":
 		# whatever aeroplane was last looked at in the hangar says whose side
 		# this is, which is what the deploy screen offers vehicles from
-		var last := String(menu.jet_id) if is_instance_valid(menu) else ""
+		var last := String(menu.jet_id) if is_instance_valid(menu) and mission != "campaign" else ""
 		id = last if (last != "" and last != "foot" and not last.contains(":")) else "f16"
 	var kept_mission := mission
 	if id.begins_with("sea:"):
@@ -1218,6 +1223,11 @@ func _start(id: String, mission: String) -> void:
 			missions.setup_battle(mission)
 		"cqb", "ground", "arms", "range":
 			street_fight.setup_cqb(mission)
+		"campaign":
+			campaign = Campaign.new()
+			campaign.name = "Campaign"
+			add_child(campaign)
+			campaign.begin(self, Campaign.pick)
 		"carrier":
 			missions.setup_carrier_approach()
 		"launch":
@@ -1354,6 +1364,8 @@ func _on_mode_finished(_win: bool, _text: String) -> void:
 # ------------------------------------------------------------------- CQB
 ## The street fight, if one is running.
 var cqb: CqbMatch = null
+## The campaign mission being played, if one is: see `Campaign`.
+var campaign: Campaign = null
 var called_gunship: Aircraft = null
 var cqb_gun_t := 0.0
 var cqb_parked: Aircraft = null

@@ -484,6 +484,7 @@ func shell_input(e: InputEvent) -> void:
 			Sim.report("weapon camera %s" % ("armed" if world.weapon_cam_on else "off"),
 				Sim.Ev.INFO)
 		elif k == KEY_L and world.running and not world.pod.active and not world.crew.at_conn() \
+				and not world.on_foot and not is_instance_valid(world.tank) \
 				and is_instance_valid(world.player) and world.player.has_method("toggle_lights"):
 			world.player.toggle_lights()
 		elif (k == KEY_I or k == KEY_N) and world.pod.active:

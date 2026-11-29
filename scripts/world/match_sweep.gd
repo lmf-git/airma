@@ -75,6 +75,13 @@ func sweep() -> void:
 		print("[sweep] %s" % str(swept))
 
 func clear_mission() -> void:
+	# a campaign mission's script and its screens go with it
+	if is_instance_valid(world.campaign):
+		world.campaign.shut()
+		world.campaign.queue_free()
+	world.campaign = null
+	CqbMatch.scripted = false
+	CqbMatch.campaign_kit = []
 	# The rocket and its pad go with the mission, and time goes back to normal.
 	if is_instance_valid(world.rocket):
 		world.rocket.mount(false)

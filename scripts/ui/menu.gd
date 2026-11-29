@@ -15,6 +15,7 @@ signal side_changed(side: int)
 signal town_changed(i: int)
 
 const MISSIONS := [
+	["campaign", "CAMPAIGN", "The story. Five scripted missions over three days — on foot with a squad, in the lead tank, on the gunship's guns, in a jet — played in order, each one opening the next."],
 	["takeoff", "RUNWAY START", "No threats. Cold on runway 36 — firewall it, rotate around 150 kt, gear up with G."],
 	["free", "FREE FLIGHT", "No threats. Airborne over the valley with a full tank. Roam, then come back and land."],
 	["landing", "APPROACH", "No threats. Twelve km final at 3000 ft — fly the PAPI down and grease it on."],
@@ -231,6 +232,42 @@ func _ready() -> void:
 	to_win.custom_minimum_size = Vector2(72, 30)
 	to_win.select(maxi(CqbMatch.GOALS.find(CqbMatch.kill_goal), 0))
 	to_win.item_selected.connect(func(i: int): CqbMatch.kill_goal = int(CqbMatch.GOALS[i]))
+
+	# The campaign's own row: which mission (only the ones reached so far) and
+	# how hard.
+	_camp_row = HBoxContainer.new()
+	_camp_row.add_theme_constant_override("separation", 8)
+	_camp_row.visible = false
+	_mode_box.add_child(_camp_row)
+	var cl := Label.new()
+	cl.text = "MISSION"
+	cl.add_theme_font_size_override("font_size", 12)
+	cl.add_theme_color_override("font_color", Color(0.6, 0.7, 0.8))
+	_camp_row.add_child(cl)
+	_camp_pick = OptionButton.new()
+	_camp_pick.add_theme_font_size_override("font_size", 12)
+	_camp_pick.custom_minimum_size = Vector2(260, 30)
+	_camp_pick.item_selected.connect(func(i: int) -> void:
+		Campaign.pick = _camp_pick.get_item_id(i)
+		if is_instance_valid(_blurb):
+			_blurb.text = _campaign_blurb())
+	_camp_row.add_child(_camp_pick)
+	var dl := Label.new()
+	dl.text = "DIFFICULTY"
+	dl.add_theme_font_size_override("font_size", 12)
+	dl.add_theme_color_override("font_color", Color(0.6, 0.7, 0.8))
+	_camp_row.add_child(dl)
+	var diff := OptionButton.new()
+	diff.add_theme_font_size_override("font_size", 12)
+	diff.custom_minimum_size = Vector2(130, 30)
+	for d in Campaign.DIFFICULTIES:
+		diff.add_item(String(d))
+	diff.select(Campaign.difficulty)
+	diff.item_selected.connect(func(i: int) -> void:
+		Campaign.difficulty = i
+		if is_instance_valid(_blurb):
+			_blurb.text = _campaign_blurb())
+	_camp_row.add_child(diff)
 
 	var mdesc := Label.new()
 	mdesc.name = "MissionDesc"
@@ -492,7 +529,7 @@ func mode_takes(id: String) -> String:
 	# The three fought over a town take nothing from here at all: class,
 	# weapons and vehicle are chosen on the deploy screen inside the match,
 	# where they can be changed between lives.
-	if id in ["cqb", "ground", "arms", "range"]:
+	if id in ["cqb", "ground", "arms", "range", "campaign"]:
 		return "none"
 	return "air"
 
@@ -500,10 +537,15 @@ func mode_takes(id: String) -> String:
 func _apply_mode() -> void:
 	var takes := mode_takes(mission_id)
 	var town_fight: bool = takes != "air"
+	var story: bool = mission_id == "campaign"
 	if _cqb_row != null:
-		_cqb_row.visible = town_fight
-		if town_fight:
+		_cqb_row.visible = town_fight and not story
+		if town_fight and not story:
 			_fill_cqb_towns()
+	if _camp_row != null:
+		_camp_row.visible = story
+		if story:
+			sync_campaign()
 	if _frow == null:
 		return
 	_frow.visible = takes == "air" or takes == "any"
@@ -512,7 +554,9 @@ func _apply_mode() -> void:
 		else "2   WHAT YOU TAKE — chosen on the deploy screen when the match starts: class, gunsmith, vehicle"
 	if is_instance_valid(_stats):
 		_stats.visible = takes != "none"
-	if is_instance_valid(_blurb) and takes == "none":
+	if is_instance_valid(_blurb) and story:
+		_blurb.text = _campaign_blurb()
+	elif is_instance_valid(_blurb) and takes == "none":
 		_blurb.text = "Pick the town above and launch.\n\nThe deploy screen comes up when the match starts and every time you go down: choose a class, set its weapons up on the gunsmith, and in the modes with vehicles choose what to go in as."
 	if takes == "ground":
 		faction = "ground"
@@ -526,6 +570,36 @@ func _apply_mode() -> void:
 		_select("foot")
 	elif takes == "any" and jet_id.begins_with("sea:"):
 		_select("foot")
+
+var _camp_row: HBoxContainer = null
+var _camp_pick: OptionButton = null
+
+## The campaign list as far as it has been played, the next one picked.
+func sync_campaign() -> void:
+	if _camp_pick == null:
+		return
+	_camp_pick.clear()
+	var open: int = Campaign.unlocked()
+	for i in Campaign.MISSIONS.size():
+		var m: Dictionary = Campaign.MISSIONS[i]
+		var best: Dictionary = Campaign.best_of(i)
+		var tick := "  ✓" if not best.is_empty() else ""
+		_camp_pick.add_item("%d. %s%s" % [i + 1, String(m["title"]), tick], i)
+		_camp_pick.set_item_disabled(_camp_pick.item_count - 1, i >= open)
+	Campaign.pick = clampi(Campaign.pick, 0, open - 1)
+	_camp_pick.select(Campaign.pick)
+	if is_instance_valid(_blurb) and mission_id == "campaign":
+		_blurb.text = _campaign_blurb()
+
+func _campaign_blurb() -> String:
+	var m: Dictionary = Campaign.mission_of(Campaign.pick)
+	var best: Dictionary = Campaign.best_of(Campaign.pick)
+	var done := ""
+	if not best.is_empty():
+		done = "\n\nCompleted on %s in %s." % [String(Campaign.DIFFICULTIES[int(best.get("diff", 0))]),
+			Campaign.clock(float(best.get("secs", 0.0)))]
+	return "\"%s\"\n%s  ·  %s\n\n%s%s\n\nWhat you go in with is the mission's: no deploy screen. Killed, and you are back at the last checkpoint — on HARDENED three times, on VETERAN not at all." % [
+		String(m["title"]), String(m["when"]), String(m["who"]), String(m["blurb"]), done]
 
 func _cqb_pick(label: String, items: Array) -> OptionButton:
 	var l := Label.new()

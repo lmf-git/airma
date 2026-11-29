@@ -182,6 +182,10 @@ uniform vec3 wind_uv = vec3(0.0);
 uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
 uniform vec3 tint : source_color = vec3(0.92, 0.94, 0.97);
 uniform vec3 shade : source_color = vec3(0.48, 0.52, 0.60);
+// What the light falling on the layer is: white by day, warm at sunset and
+// next to nothing at night. The shader is unshaded, so without this the cloud
+// was as bright at midnight as at noon.
+uniform vec3 light_col = vec3(1.0);
 uniform int steps = 20;
 // The angle one pixel covers, so a sample knows how much sky it stands for.
 uniform float px_ang = 0.001;
@@ -415,7 +419,7 @@ void fragment() {
 	if (alpha < 0.004) {
 		discard;
 	}
-	ALBEDO = mix(shade, tint, clamp(lit, 0.0, 1.0));
+	ALBEDO = mix(shade, tint, clamp(lit, 0.0, 1.0)) * light_col;
 	ALPHA = clamp(alpha, 0.0, 1.0);
 }
 """
@@ -503,12 +507,24 @@ func follow(cam: Camera3D) -> void:
 func _shell() -> ArrayMesh:
 	return MeshKit.globe(MeshKit.even_rings(RINGS), SEGS, 1.0, false).commit()
 
-## The weather sets how much cloud there is; the sun says which way is up.
-func apply(cover: float, density: float, sun: Node3D) -> void:
+## Cloud at night: a dim blue-grey, enough to see a deck against the stars.
+const NIGHT_LIGHT := Vector3(0.045, 0.05, 0.07)
+## The sunset cast at its strongest, with the sun on the horizon.
+const DUSK_CAST := Vector3(1.0, 0.72, 0.55)
+
+## The weather sets how much cloud there is; the sun says which way is up,
+## and `daylight`/`twilight` (see `Weather`) how much light there is on it.
+func apply(cover: float, density: float, sun: Node3D, daylight := 1.0, twilight := 0.0) -> void:
 	if _mat == null:
 		return
 	_mat.set_shader_parameter("coverage", cover)
 	_mat.set_shader_parameter("density_mul", density)
+	# eased, so the deck goes grey through the evening rather than all at once
+	var day: float = smoothstep(0.0, 1.0, clampf(daylight, 0.0, 1.0))
+	var lc: Vector3 = NIGHT_LIGHT.lerp(Vector3.ONE, day)
+	# warm only while there is still sun on it
+	lc *= Vector3.ONE.lerp(DUSK_CAST, clampf(twilight, 0.0, 1.0) * day)
+	_mat.set_shader_parameter("light_col", lc)
 	if sun != null and is_instance_valid(sun):
 		_mat.set_shader_parameter("sun_dir", -sun.global_transform.basis.z)
 

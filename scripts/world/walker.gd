@@ -1571,6 +1571,27 @@ func _view(delta: float, ref: Basis) -> void:
 		var roll: Basis = look * Basis(Vector3.BACK, -_lean * 0.10)
 		cam.global_transform = Transform3D(roll, body.eye_pos())
 		_aim_xf = cam.global_transform
+	_aim_laser()
+
+## The rifle's IR laser (`IrLaser`), on the line of the sights: it leaves the
+## muzzle and crosses the line of sight a hundred metres out, so the dot is on
+## what the sights are on at any fighting range. L turns it off and on.
+var laser: IrLaser = null
+
+func _aim_laser() -> void:
+	if laser == null:
+		laser = IrLaser.new()
+		add_child(laser)
+	if Sim.tapped(&"laser"):
+		laser.on = not laser.on
+		if IrLaser.nvg:
+			Sim.report("IR laser %s" % ("on" if laser.on else "off"), Sim.Ev.INFO)
+	if dead or not body.has_gun():
+		laser.visible = false
+		return
+	var from: Vector3 = body.muzzle_pos()
+	var zero: Vector3 = _aim_xf.origin - _aim_xf.basis.z * 100.0
+	laser.aim(from, zero - from)
 
 ## Where a camera on the end of `arm` from `pivot` can actually go: walls stop
 ## it, and so does the ground.

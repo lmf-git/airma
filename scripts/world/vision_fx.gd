@@ -156,6 +156,10 @@ void fragment() {
 	world._nvg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	world._nvg.visible = false
 	ui.add_child(world._nvg)
+	# the IR lasers, which only the tube can see, over its picture
+	var beams := IrLaser.Overlay.new()
+	beams.name = "IrLasers"
+	ui.add_child(beams)
 	_build_sonar(ui)
 
 
@@ -213,6 +217,7 @@ func _has_sonar() -> bool:
 func toggle_nvg() -> void:
 	vision = (vision + 1) % (3 if _has_sonar() else 2)
 	world.nvg_on = vision == VIEW_NVG
+	IrLaser.nvg = world.nvg_on
 	if world._nvg:
 		world._nvg.visible = world.nvg_on
 	if world._sonar:

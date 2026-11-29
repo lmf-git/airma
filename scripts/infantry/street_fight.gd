@@ -144,6 +144,8 @@ func _board_gunship(j: Aircraft, centre: Vector3, kind: String) -> void:
 	ears.name = "GunnerEars"
 	j.add_child(ears)
 	ears.make_current()
+	if CqbMatch.scripted:
+		return
 	Sim.report("%s on station for %d seconds — you have the guns" % [
 		"Chopper gunner" if kind == "chopper" else "AC-130", int(CQB_GUNSHIP_TIME)], Sim.Ev.GOOD)
 
@@ -395,7 +397,8 @@ func tick_bounds(delta: float) -> void:
 			who.call("take_hit", 100000.0, null)
 
 
-func setup_cqb(kind := "cqb") -> void:
+func setup_cqb(kind := "cqb", scripted := false) -> void:
+	CqbMatch.scripted = scripted
 	var flying: bool = kind == "arms" and not world._cqb_on_foot and world._drive_kind == ""
 	world.player.global_transform = Transform3D(Basis(Vector3.UP, deg_to_rad(-90.0)),
 		Vector3(150.0, world._apron_y(150.0, -150.0) + world._stance(world.player.spec), -150.0))
@@ -408,7 +411,7 @@ func setup_cqb(kind := "cqb") -> void:
 	world.mode = GameMode.new()
 	world.mode.name = "GameMode"
 	world.add_child(world.mode)
-	world.mode.start(kind)
+	world.mode.start("campaign" if scripted else kind)
 	world.mode.finished.connect(world._on_mode_finished)
 	world.hud.mode = world.mode
 	var town := Vector2(-2300.0, -5200.0)
@@ -417,7 +420,7 @@ func setup_cqb(kind := "cqb") -> void:
 		var site: Dictionary = world.scenery.sites[clampi(CqbMatch.town, 0, world.scenery.sites.size() - 1)]
 		town = site["c"]
 		town_name = String(site.get("name", "town"))
-	if kind != "range":
+	if kind != "range" and not scripted:
 		Sim.report("the fight is in %s" % town_name, Sim.Ev.INFO)
 	world.cqb = CqbMatch.new()
 	world.cqb.name = "Cqb"
@@ -449,11 +452,11 @@ func setup_cqb(kind := "cqb") -> void:
 	_bounds_air = BOUNDS_AIR if kind == "arms" else 0.0
 	_oob_t = 0.0
 	_hide_far_scenery(c3, (_bounds_air + KEEP_AIR) if kind == "arms" else (_bounds_ground + KEEP_FOOT))
-	if kind not in ["cqb", "range"]:
+	if kind not in ["cqb", "range"] and not scripted:
 		_cqb_armour(c3)
 	_air_earned = {0: 0, 1: 0}
 	_gun_inbound = false
-	if kind == "arms":
+	if kind == "arms" and not scripted:
 		# Nobody's air is up when it starts. It used to open with four of
 		# theirs -- a pair of fighters and a pair of gunships -- and four of
 		# ours, before anyone on the ground had fired a shot; now each side
@@ -484,8 +487,9 @@ func setup_cqb(kind := "cqb") -> void:
 		mine.died.connect(_on_cqb_vehicle_down)
 		world._drive_kind = ""
 		world.crew.enter_tank(mine)
-		Sim.report("you are crewing the %s — the fight is up the street; U to get out and go on foot"
-			% mine.display_name(), Sim.Ev.INFO)
+		if not scripted:
+			Sim.report("you are crewing the %s — the fight is up the street; U to get out and go on foot"
+				% mine.display_name(), Sim.Ev.INFO)
 		return
 	if kind == "range":
 		_setup_range(c3)
@@ -493,6 +497,8 @@ func setup_cqb(kind := "cqb") -> void:
 	world.crew.spawn_walker(world.cqb.spawn_point(0, 0))
 	world.walker.yaw = 0.0                       # facing up the street, at them
 	world.cqb.set_player(world.walker)
+	if scripted:
+		return
 	Sim.report("SPACE vaults low cover and climbs what is taller; F picks up a dropped weapon; F2 for the keys",
 		Sim.Ev.INFO)
 	cqb_deploy(true)
@@ -599,7 +605,7 @@ func tick_town_sets(delta: float) -> void:
 func cqb_deploy(first: bool) -> void:
 	# A harness run has nobody to press the button, and a command line that
 	# names a loadout has already chosen.
-	if _cqb_test or _cqb_view != "" or skip_deploy or CqbMatch.plain \
+	if _cqb_test or _cqb_view != "" or skip_deploy or CqbMatch.plain or CqbMatch.scripted \
 			or DisplayServer.get_name() == "headless":
 		return
 	if not is_instance_valid(world.walker) or not is_instance_valid(world.cqb):

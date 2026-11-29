@@ -14,6 +14,8 @@ func _init(w: World) -> void:
 func parse() -> void:
 	var preset := ""
 	var intro := false
+	var hour := -1.0
+	var nvg := false
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--preset="):
 			preset = a.substr(9)
@@ -59,6 +61,21 @@ func parse() -> void:
 			if not OS.has_feature("headless"):
 				DisplayServer.window_set_vsync_mode(
 					DisplayServer.VSYNC_DISABLED)
+		elif a.begins_with("--campaign="):
+			# --campaign=N[,DIFF]: that mission (from 0); --preset=campaign:foot starts it
+			var cv := a.substr(11).split(",")
+			Campaign.pick = clampi(int(cv[0]), 0, Campaign.MISSIONS.size() - 1)
+			if cv.size() > 1:
+				Campaign.difficulty = clampi(int(cv[1]), 0, Campaign.DIFFICULTIES.size() - 1)
+		elif a == "--nvg":
+			nvg = true
+		elif a.begins_with("--hour="):
+			# the time of day, after the weather has set its own
+			hour = fposmod(float(a.substr(7)), 24.0)
+		elif a == "--campaignauto":
+			# a harness walk through a mission's script: every wait short,
+			# every place reached and every group cleared as it is asked for
+			CampaignMission.auto = true
 		elif a == "--intro":
 			intro = true
 		elif a == "--debugweapons":
@@ -107,6 +124,10 @@ func parse() -> void:
 		_:
 			var parts := preset.split(":")
 			world._start(world.menu.jet_id if parts.size() < 2 else parts[1], parts[0])
+			if hour >= 0.0 and is_instance_valid(world.weather):
+				world.weather.time_of_day = hour
+			if nvg and not world.nvg_on:
+				world.vision_fx.toggle_nvg()
 			if world.start_at != Vector3.ZERO and is_instance_valid(world.player):
 				world.player.global_position = world.start_at
 				world.player.linear_velocity = -world.player.global_transform.basis.z * 170.0

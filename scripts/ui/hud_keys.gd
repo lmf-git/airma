@@ -162,6 +162,7 @@ func _foot_keys() -> Array:
 			["R", "reload"],
 			["G", "grenade"],
 			["X", "flashbang"],
+			["L", "IR laser on / off  ( seen only through night vision )"],
 		]],
 	]
 	if _carries_mortar() and not in_hold:
@@ -178,7 +179,7 @@ func _foot_keys() -> Array:
 		["M", "map — wheel zooms right in to the streets"],
 		["TAB", "orders"],
 	]
-	if is_instance_valid(w) and is_instance_valid(w.arena):
+	if is_instance_valid(w) and is_instance_valid(w.arena) and not CqbMatch.scripted:
 		view.append(["4 - 7", "kill streaks, cheapest first — chosen on the deploy screen"])
 		view.append(["", "airstrike and fire mission open the map: click the spot"])
 	groups.append(["VIEW", view])

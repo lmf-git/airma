@@ -96,6 +96,11 @@ func _build_main(parent: Control) -> void:
 	_main.add_child(_gap(6))
 	_resume = _button(_main, "RESUME", func() -> void: resume_requested.emit())
 	_button(_main, "SETTINGS", _show_settings)
+	# the key card (F2), for whatever you are in: back to the game with it up
+	_button(_main, "CONTROLS", func() -> void:
+		if world != null and is_instance_valid(world.get("hud")):
+			world.hud.show_help = true
+		resume_requested.emit())
 	_button(_main, "CHANGE MODE / VEHICLE", func() -> void: change_mode_requested.emit())
 	_restart = _button(_main, "RESTART MATCH", func() -> void: restart_requested.emit())
 	_main.add_child(_gap(6))

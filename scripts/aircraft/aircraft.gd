@@ -191,7 +191,7 @@ func setup(id: String) -> void:
 	# with a B83 in the bay, and one release ended it for both sides. The same
 	# stations carry cluster bombs there instead -- what the carpet-bombing
 	# B-2 is loaded with -- on every aeroplane, either side's.
-	if Sim.mission in [&"cqb", &"ground", &"arms"]:
+	if Sim.mission in [&"cqb", &"ground", &"arms", &"campaign"]:
 		var swapped := false
 		for bay in spec["bays"]:
 			for st in bay["stations"]:

@@ -152,6 +152,8 @@ var ghost := false
 ## Rounds fired, counted so a client can see each burst: see `ghost_shot`.
 var shots := 0
 
+var laser: IrLaser = null
+
 func _ready() -> void:
 	var u: Array = UNIFORM.get(team, UNIFORM[1])
 	body = Pilot.new()
@@ -161,6 +163,11 @@ func _ready() -> void:
 	body.equip(gun)
 	_rounds = int(gun["mag"])
 	add_to_group("infantry")
+	# Ours carry an IR laser, seen through night vision; theirs do not, which
+	# is the whole advantage of owning the night.
+	if team == 0 and not ghost:
+		laser = IrLaser.new()
+		add_child(laser)
 	# moved at the frame rate, so there is nothing for the physics to smooth
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_think = randf() * 0.25
@@ -268,7 +275,12 @@ func _process(delta: float) -> void:
 		_ghost_tick(delta)
 		return
 	if not alive or not is_instance_valid(arena):
+		if laser != null:
+			laser.visible = false
 		return
+	if laser != null:
+		laser.aim(body.muzzle_pos() if body.has_gun() else eye(),
+			Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch) * Vector3.FORWARD)
 	delta = minf(delta, 0.1)
 	_seen_t += delta
 	_alert = maxf(_alert - delta, 0.0)

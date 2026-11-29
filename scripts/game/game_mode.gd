@@ -90,6 +90,9 @@ func start(id: String) -> void:
 			# another matter: a helicopter hanging over it is fair game for
 			# any gun that will reach it.
 			Sim.no_air_threat = mode == "cqb"
+		"campaign":
+			# the mission's script says when it is over, not a count
+			kill_goal = 1 << 30
 		"range":
 			# nobody to beat: it runs until you leave it
 			kill_goal = 1 << 30

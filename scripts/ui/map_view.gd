@@ -458,7 +458,8 @@ func _refresh_contacts() -> void:
 	# Men on foot as well. They are kept off the radar picture on purpose, but
 	# a map of a street fight with nobody on it is a map of some buildings.
 	for n in get_tree().get_nodes_in_group("hittable") + get_tree().get_nodes_in_group("infantry"):
-		if not is_instance_valid(n) or n.is_in_group("no_lock") or not (n is Node3D):
+		if not is_instance_valid(n) or n.is_in_group("no_lock") or not (n is Node3D) \
+				or n.is_in_group("barrels"):
 			continue
 		if n.has_method("is_alive") and not n.is_alive():
 			continue
@@ -1281,7 +1282,7 @@ func _draw() -> void:
 
 	# contacts
 	for n in get_tree().get_nodes_in_group("hittable"):
-		if not is_instance_valid(n) or n == aircraft or n == _me():
+		if not is_instance_valid(n) or n == aircraft or n == _me() or n.is_in_group("barrels"):
 			continue
 		if n.has_method("is_alive") and not n.is_alive():
 			continue

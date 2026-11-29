@@ -41,7 +41,7 @@ var log_lines: Array = []
 var kill_lines: Array = []
 const KILL_KEEP := 5
 const KILL_LIFE := 7.0
-var show_help := true
+var show_help := false
 var _t := 0.0
 var _font: Font
 ## The on-foot picture: see `FootHud`.
@@ -110,7 +110,9 @@ func _refresh_seen(delta: float) -> void:
 		return
 	_seen_t = CONTACT_EVERY
 	_mode_state = mode.hud_state() if (mode != null and is_instance_valid(mode)) else {}
-	_seen = get_tree().get_nodes_in_group("hittable")
+	# A fuel drum can be shot, but it is nobody's: not a contact on any page.
+	_seen = get_tree().get_nodes_in_group("hittable").filter(
+		func(n: Node) -> bool: return not n.is_in_group("barrels"))
 	_seen_zones = get_tree().get_nodes_in_group("zones")
 	_seen_what.resize(_seen.size())
 	for k in _seen.size():
@@ -1859,6 +1861,8 @@ func _draw_log(vp: Vector2) -> void:
 ## The kill feed, right-aligned above the log: killer, weapon, a headshot
 ## mark, victim. Returns where the log should start below it.
 func _draw_kills(vp: Vector2, y0: float) -> float:
+	if _story():
+		return y0
 	const PT := 15
 	const ROW := 24.0
 	const ICON_H := 17.0
@@ -1944,7 +1948,13 @@ func _sector_colour(z: Dictionary) -> Color:
 ## a conquest, for numbers that change a few times a second.
 var _mode_state: Dictionary = {}
 
+## A campaign mission: no kill feed, no score across the top.
+func _story() -> bool:
+	return CqbMatch.scripted or (mode != null and is_instance_valid(mode) and mode.mode == "campaign")
+
 func _draw_mode(vp: Vector2) -> void:
+	if _story():
+		return
 	if _mode_state.is_empty():
 		_mode_state = mode.hud_state()
 	var st: Dictionary = _mode_state

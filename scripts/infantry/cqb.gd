@@ -48,6 +48,20 @@ static var offline_side := 0
 ## again straight away.
 static var side_settled := false
 
+## A campaign mission runs the fight (see `Campaign`): nobody is put down but
+## what its script puts down, nobody comes back, and where each side goes is
+## the script's to say. `campaign_kit` is what the player carries in it.
+static var scripted := false
+static var campaign_kit: Array = []
+## What the other side's rounds do to us, and how well they shoot: the
+## campaign's difficulty.
+static var enemy_dmg := 0.62
+static var enemy_skill := 1.0
+## Where each side is being sent, in a scripted fight. INF leaves our side on
+## the player's heels and theirs to the usual plan.
+var push := {0: Vector3.INF, 1: Vector3.INF}
+var _scripted_n := {0: 100, 1: 100}
+
 ## Whether the player's own side (side 0 on this machine) fights with NATO
 ## kit. The hangar's aeroplane says, unless he chose RED offline.
 static func our_nato() -> bool:
@@ -135,6 +149,8 @@ func setup(at: Vector2, game: GameMode, owner_world: Node, town_set: TownSet) ->
 	# In a session the host runs both squads; this end is sent pictures of
 	# them (see `adopt_ghost`).
 	if NetLink.mirroring():
+		return
+	if scripted:
 		return
 	for t in [0, 1]:
 		for i in side_size(t):
@@ -606,7 +622,9 @@ func set_player(w: Walker) -> void:
 		w.side = 0
 		w.arena = self
 		w.regen = true
-		if plain:
+		if scripted and campaign_kit.size() >= 2:
+			w.set_loadout(String(campaign_kit[0]), String(campaign_kit[1]), false)
+		elif plain:
 			w.set_loadout(String(loadout[0]), String(loadout[1]), quiet)
 		else:
 			var all: Array = kit_classes()
@@ -705,16 +723,20 @@ func _on_died(who: Soldier, killer: Node, head: bool) -> void:
 	# the rest is the kill feed's: see `_feed`
 	if is_instance_valid(mode) and mode.running:
 		mode.register_kill(who.team)
-	_queue.append([RESPAWN, who.team, int(who.get_meta("slot", 0))])
+	if not scripted:
+		_queue.append([RESPAWN, who.team, int(who.get_meta("slot", 0))])
 
 ## A man dropped by the player on this machine: the count, the streak and what
 ## the streak has earned. Called for a kill made here, and in a session for one
 ## the host says this machine's player made.
 func credit_kill(victim: String, head: bool) -> void:
 	kills += 1
-	streaks.earn(head)
 	if head:
 		headshots += 1
+	# no streaks and no running commentary in a campaign mission
+	if scripted:
+		return
+	streaks.earn(head)
 	Sim.score += 150 if head else 100
 	Sim.report("you dropped %s%s" % [victim, " — headshot" if head else ""], Sim.Ev.GOOD)
 
@@ -1070,6 +1092,10 @@ func heard(at: Vector3, by_team: int, radius := 75.0) -> void:
 ## Where a man with nothing to shoot at should go: wherever his fire team has
 ## been sent, and near the others in it rather than on top of them.
 func objective_for(s: Soldier) -> Vector3:
+	if scripted:
+		var sp: Vector3 = _scripted_goal(s)
+		if sp != Vector3.INF:
+			return sp
 	# with the sky against them, indoors before anything else
 	if under_air(s.team):
 		var inside: Vector3 = indoor_spot(s.global_position)
@@ -1087,6 +1113,53 @@ func objective_for(s: Soldier) -> Vector3:
 	var spot: Vector3 = _free_near(goal
 		+ Vector3(_rng.randf_range(-6, 6), 0, _rng.randf_range(-6, 6)))
 	return spot if spot != Vector3.INF else goal
+
+## In a scripted fight: a man given a post holds it, a side given somewhere
+## to go goes there, and our side with nowhere to go stays with the player.
+func _scripted_goal(s: Soldier) -> Vector3:
+	var post: Vector3 = s.get_meta("post", Vector3.INF)
+	if post != Vector3.INF:
+		return post
+	var to: Vector3 = push[s.team]
+	if to == Vector3.INF and s.team == 0 and is_instance_valid(player) \
+			and player.is_alive() and not away:
+		to = player.global_position
+	if to == Vector3.INF:
+		return Vector3.INF
+	var spot: Vector3 = _free_near(to + Vector3(_rng.randf_range(-8, 8), 0, _rng.randf_range(-8, 8)))
+	return spot if spot != Vector3.INF else to
+
+## One man, put down where the script says: a sentry on `post` if it gives
+## one, otherwise one of the side going wherever the side is sent.
+func spawn_man(team: int, at: Vector3, kit := "", callsign := "",
+		post := Vector3.INF) -> Soldier:
+	var p: Vector3 = _free_near(at)
+	if p == Vector3.INF:
+		p = Vector3(at.x, _ground(at.x, at.z), at.z)
+	var slot: int = int(_scripted_n[team])
+	_scripted_n[team] = slot + 1
+	var s := Soldier.new()
+	s.team = team
+	s.kit = kit if kit != "" else ("ak" if team == 1 else "carbine")
+	s.callsign = callsign if callsign != "" else ("Viper %d" if team == 0 else "Hostile %d") % (slot - 99)
+	s.name = s.callsign
+	s.set_meta("slot", slot)
+	if post != Vector3.INF:
+		var pp: Vector3 = _free_near(post)
+		s.set_meta("post", pp if pp != Vector3.INF else p)
+	s.arena = self
+	s.skill = _rng.randf_range(0.8, 1.2) * (enemy_skill if team == 1 else 1.0)
+	s.dmg_scale = enemy_dmg if team == 1 else 1.0
+	if s.kit == "law":
+		s.kit = "ak" if team == 1 else "carbine"
+		s.launcher = "law"
+	s.yaw = 0.0 if team == 0 else PI
+	add_child(s)
+	s.global_position = p
+	s.died.connect(_on_died)
+	(_teams[team] as Array).append(s)
+	soldiers.append(s)
+	return s
 
 # ------------------------------------------------------------------ support
 ## Take the player out of the fight, or put him back. He is still the one the
@@ -1242,7 +1315,7 @@ func _replan(t: int) -> void:
 	plan[t] = now
 	_plan_at[t] = focus
 	_ft_goal[t] = {}
-	if t == 0 and now != was:
+	if t == 0 and now != was and not scripted:
 		Sim.report(String(PLAN_SAY[now]), Sim.Ev.INFO)
 	# Whoever is standing about with nothing to do takes the new orders now
 	# rather than when he next gets round to asking.

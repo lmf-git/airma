@@ -346,13 +346,17 @@ func draw() -> void:
 			h.AMBER if w._winded else Color(0.85, 0.92, 1.0, 0.8))
 	if w.arena != null and is_instance_valid(w.arena) and w.arena.has_method("hud_state"):
 		var cs: Dictionary = w.arena.hud_state()
-		h._txt(Vector2(26, vp.y - 104.0), "KILLS %d   DEATHS %d   HEADSHOTS %d   STREAK %d" % [
-			int(cs["kills"]), int(cs["deaths"]), int(cs["headshots"]), int(cs["streak"])], 14,
-			Color(0.85, 0.92, 1.0))
+		# A campaign mission is a story, not a scoreboard: the map, and nothing
+		# about kills, streaks or keys.
+		var story: bool = CqbMatch.scripted
+		if not story:
+			h._txt(Vector2(26, vp.y - 104.0), "KILLS %d   DEATHS %d   HEADSHOTS %d   STREAK %d" % [
+				int(cs["kills"]), int(cs["deaths"]), int(cs["headshots"]), int(cs["streak"])], 14,
+				Color(0.85, 0.92, 1.0))
 		h._draw_cqb_map(cs, Rect2(26.0, vp.y - 312.0, 184.0, 184.0))
 		# the ladder: what a run of kills buys, and what is waiting to be spent
 		var ly: float = vp.y - 300.0
-		for k in cs["streaks"]:
+		for k in ([] if story else cs["streaks"]):
 			var have: int = int((cs["bank"] as Dictionary).get(k["id"], 0))
 			var live: bool = String(k["id"]) == "uav" and float(cs["uav"]) > 0.0
 			var txt: String = "%d  %s" % [int(k["key"]), String(k["name"])]
@@ -366,9 +370,10 @@ func draw() -> void:
 				h.GREEN if have > 0 else (h.AMBER if live else Color(0.5, 0.55, 0.6)),
 				HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
 			ly += 18.0
-	h._txt(Vector2(26, vp.y - 40.0),
-		"F2 keys   SPACE vault/climb walls   C crouch   Z prone   F pick up   Q/E lean   G grenade   X flashbang   P view",
-		13, Color(0.85, 0.92, 1.0))
+	if not CqbMatch.scripted:
+		h._txt(Vector2(26, vp.y - 40.0),
+			"F2 keys   SPACE vault/climb walls   C crouch   Z prone   F pick up   Q/E lean   G grenade   X flashbang   P view",
+			13, Color(0.85, 0.92, 1.0))
 	h._draw_log(vp)
 	if h.mode != null and is_instance_valid(h.mode):
 		h._draw_mode(vp)

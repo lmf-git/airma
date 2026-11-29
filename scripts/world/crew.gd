@@ -528,6 +528,8 @@ func on_walker_died(where: Vector3) -> void:
 		var cause := String(world.walker.last_cause) if is_instance_valid(world.walker) else "explosion"
 		fight.feed_player(by if by != world.walker else null, cause)
 		fight.player_down()
+		if is_instance_valid(world.campaign):
+			world.campaign.player_died()
 		if world.net != null and world.net.active:
 			world.net.report_down(world.net.name_of(world.net.my_id),
 				by_name if by_name != "your own grenade" else "", cause,
@@ -545,6 +547,14 @@ func on_walker_died(where: Vector3) -> void:
 	# Back in with the rest of the side, not six paces from where it happened:
 	# in a street fight that is six paces from whoever did it.
 	if is_instance_valid(fight) and fight == world.cqb:
+		if is_instance_valid(world.campaign):
+			# back at the last checkpoint, with the fight as it was left
+			if not world.campaign.respawns():
+				return
+			spawn_walker(world.campaign.checkpoint)
+			world.walker.yaw = world.campaign.checkpoint_yaw
+			fight.set_player(world.walker)
+			return
 		spawn_walker(fight.spawn_point(0, 0))
 		world.walker.yaw = 0.0
 		fight.set_player(world.walker)
