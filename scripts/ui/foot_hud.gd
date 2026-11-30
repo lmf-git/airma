@@ -30,6 +30,15 @@ func draw() -> void:
 				continue
 			var far: float = eye.global_position.distance_to(at)
 			var sp: Vector2 = eye.unproject_position(at)
+			# Behind the scope's glass he is not where the wide view has him
+			# but where the magnified picture does (`ScopeView.through`).
+			var sv: ScopeView = w.scope_view
+			if sv != null and sv.showing():
+				var tp: Vector2 = sv.through(at)
+				if tp.is_finite():
+					sp = tp
+				elif sv.covers(sp):
+					continue
 			# A man right at the camera plane projects to infinity, or to
 			# nothing a triangle can be made of, and the fill says so.
 			if not sp.is_finite() or absf(sp.x) > 1.0e5 or absf(sp.y) > 1.0e5 or far < 0.3:
@@ -98,57 +107,10 @@ func draw() -> void:
 			("%d m" % int(round(rng))) if rng >= 0.0 else "--- m"], 16,
 			Color(0.75, 1.0, 0.8, 0.95), HORIZONTAL_ALIGNMENT_CENTER, 300.0)
 	elif w.scoped():
-		# through the glass: everything outside the tube is the inside of it.
-		# A 2x shows most of the screen, a prism a little less, a long scope
-		# least of all.
-		var reticle := String(g.get("reticle", "cross"))
-		var r: float = vp.y * (0.49 if reticle == "ring" else (0.43 if reticle == "chevron" else 0.46))
-		var dark := Color(0, 0, 0, 1)
-		h.draw_rect(Rect2(0, 0, c.x - r, vp.y), dark)
-		h.draw_rect(Rect2(c.x + r, 0, vp.x - c.x - r, vp.y), dark)
-		# The corners between the circle and the square it sits in, as two
-		# shapes: above the glass and below it. It was a strip per segment of
-		# the rim down to the nearer edge, and the two strips that crossed the
-		# middle went up on one side and down on the other -- a bow tie, which
-		# the polygon fill cannot triangulate, and said so every frame.
-		var above := PackedVector2Array([Vector2(c.x - r, 0.0)])
-		var below := PackedVector2Array([Vector2(c.x + r, vp.y)])
-		for i in 33:
-			var ta: float = PI + PI * float(i) / 32.0
-			above.append(c + Vector2(cos(ta), sin(ta)) * r)
-			var tb: float = PI * float(i) / 32.0
-			below.append(c + Vector2(cos(tb), sin(tb)) * r)
-		above.append(Vector2(c.x + r, 0.0))
-		below.append(Vector2(c.x - r, vp.y))
-		h.draw_colored_polygon(above, dark)
-		h.draw_colored_polygon(below, dark)
-		h.draw_arc(c, r, 0, TAU, 64, Color(0, 0, 0, 1), 6.0)
-		var ink := Color(0.03, 0.03, 0.03, 0.95)
-		if reticle == "ring":
-			# a lit ring and a dot, and nothing else in the way
-			var lit := Color(1.0, 0.18, 0.10, 0.9)
-			h.draw_arc(c, 34.0, 0, TAU, 48, lit, 1.6)
-			h.draw_circle(c, 2.0, lit)
-		elif reticle == "chevron":
-			# the prism's chevron, lit amber, on a post, with the drop below it
-			var amb := Color(1.0, 0.62, 0.12, 0.95)
-			h.draw_line(c + Vector2(-9, 9), c, amb, 2.2)
-			h.draw_line(c, c + Vector2(9, 9), amb, 2.2)
-			h.draw_line(c + Vector2(0, 14), c + Vector2(0, r * 0.55), ink, 1.6)
-			for k in range(1, 5):
-				var y: float = 14.0 + k * 18.0
-				var hw: float = 10.0 - k * 1.5
-				h.draw_line(c + Vector2(-hw, y), c + Vector2(hw, y), ink, 1.2)
-			h.draw_line(c + Vector2(-r, 0), c + Vector2(-r * 0.55, 0), ink, 1.4)
-			h.draw_line(c + Vector2(r * 0.55, 0), c + Vector2(r, 0), ink, 1.4)
-		else:
-			h.draw_line(c + Vector2(-r, 0), c + Vector2(-14, 0), ink, 2.0)
-			h.draw_line(c + Vector2(14, 0), c + Vector2(r, 0), ink, 2.0)
-			h.draw_line(c + Vector2(0, 14), c + Vector2(0, r), ink, 2.0)
-			h.draw_line(c + Vector2(0, -r), c + Vector2(0, -14), ink, 1.0)
-			for k in range(1, 5):
-				h.draw_line(c + Vector2(-5, k * 22.0), c + Vector2(5, k * 22.0), ink, 1.0)
-			h.draw_circle(c, 1.4, Color(0.9, 0.1, 0.05, 0.9))
+		# Through glass: the scope itself is in the view now, with the
+		# magnified picture and its reticle in the eyepiece (`ScopeView`).
+		# Nothing to paint over it.
+		pass
 	else:
 		# Four ticks that open as the weapon wanders. Through the sights in
 		# first person the sights are the mark -- irons, a dot, a holo -- and
@@ -316,15 +278,28 @@ func draw() -> void:
 	if not g.has("launcher"):
 		var el: float = float(w.elev_mil.get(w.kit_idx, 0.0))
 		var wd: float = float(w.wind_mil.get(w.kit_idx, 0.0))
-		if w._ads > 0.5 or el != 0.0 or wd != 0.0:
-			h._txt(Vector2(vp.x - 330.0, vp.y - 138.0), "ZERO %d m   ELEV %+.1f   WIND %s%.1f mil   ↑↓←→" % [
-				int(w.zero_of(g)), el, "R " if wd > 0.0 else ("L " if wd < 0.0 else ""), absf(wd)],
-				13, h.AMBER if (el != 0.0 or wd != 0.0) else Color(0.75, 0.8, 0.85),
+		var dope: String = "ZERO %d m   ELEV %+.1f mil   WIND %s%.1f mil" % [
+			int(w.zero_of(g)), el, "R " if wd > 0.0 else ("L " if wd < 0.0 else ""), absf(wd)]
+		var dialled: bool = el != 0.0 or wd != 0.0
+		var grey := Color(0.75, 0.8, 0.85)
+		if w._ads > 0.5:
+			# On the sights: the dope, and the keys that dial it, under the
+			# glass in the middle where the eye already is. It sat over on
+			# the right, on top of the weapon rack, as a row of four arrows.
+			var top: float = float(g.get("zoom_max", 1.0))
+			if top > 1.0:
+				# a variable scope says what power it is on, in the scope's own terms
+				dope += "   %.1fx" % (Walker.BASE_FOV / w.scope_fov(g))
+			var keys: String = "↑ ↓  ELEVATION     ← →  WINDAGE     HOME  RESET" \
+				+ ("     WHEEL  POWER" if top > 1.0 else "")
+			h._txt(Vector2(c.x - 400.0, vp.y - 66.0), dope, 15,
+				h.AMBER if dialled else Color(0.9, 0.94, 1.0), HORIZONTAL_ALIGNMENT_CENTER, 800.0)
+			h._txt(Vector2(c.x - 400.0, vp.y - 46.0), keys, 12, grey,
+				HORIZONTAL_ALIGNMENT_CENTER, 800.0)
+		elif dialled:
+			# off them, only once something has been dialled
+			h._txt(Vector2(vp.x - 330.0, vp.y - 138.0), dope, 13, h.AMBER,
 				HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
-		# a variable scope says what power it is on, in the scope's own terms
-		if w._ads > 0.5 and float(g.get("zoom_max", 1.0)) > 1.0:
-			h._txt(Vector2(vp.x - 330.0, vp.y - 156.0), "%.1fx   WHEEL ZOOM" % (Walker.BASE_FOV / w.scope_fov(g)),
-				13, Color(0.75, 0.8, 0.85), HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
 	# the rack: which number is which
 	for i in w.slots.size():
 		var on: bool = i == w.slot
@@ -370,9 +345,9 @@ func draw() -> void:
 				h.GREEN if have > 0 else (h.AMBER if live else Color(0.5, 0.55, 0.6)),
 				HORIZONTAL_ALIGNMENT_RIGHT, 300.0)
 			ly += 18.0
-	if not CqbMatch.scripted:
+	if not CqbMatch.scripted and not (w._ads > 0.5 and not g.has("launcher")):
 		h._txt(Vector2(26, vp.y - 40.0),
-			"F2 keys   SPACE vault/climb walls   C crouch   Z prone   F pick up   Q/E lean   G grenade   X flashbang   P view",
+			"F2 keys   SPACE vault/climb walls   C crouch   Z prone   F pick up   Q/E lean   G grenade   X flashbang   P view   on the sights: ↑↓←→ dial the scope",
 			13, Color(0.85, 0.92, 1.0))
 	h._draw_log(vp)
 	if h.mode != null and is_instance_valid(h.mode):

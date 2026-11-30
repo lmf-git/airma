@@ -785,6 +785,9 @@ var in_lean := 0.0
 var in_reload := -1.0
 ## How fast the view is turning (yaw, pitch), for the weapon to lag behind.
 var in_turn := Vector2.ZERO
+## The sights' wander (`Walker.sway`): yaw, pitch. The view wanders by it, and
+## on the sights the weapon goes with the view.
+var in_sway := Vector2.ZERO
 var in_foot_ik := true
 
 ## Something the whole body is doing, start to finish: "vault" over a low
@@ -1838,6 +1841,12 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 	var pitch_r: float = (-0.95 if hand else -0.62) * (1.0 - r)
 	var roll_r := 0.0
 	var loose: float = 1.0 - 0.8 * a
+	# On a glass sight the scope is a few centimetres from the eye, and a
+	# millimetre of bob there is a degree of the body of the scope swimming
+	# about the view. The cheek is down on the comb: the weapon and the head
+	# move as one, and what wanders is the view itself (`Walker._steady`).
+	var held_k: float = 1.0 - a if gun.get("scope", false) else 1.0
+	loose *= held_k
 	# the weapon has weight: it trails the view as it turns
 	_sway = _sway.lerp(Vector2(clampf(in_turn.x, -6.0, 6.0), clampf(in_turn.y, -6.0, 6.0)),
 		_k(delta, 9.0))
@@ -1857,8 +1866,8 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 		off.x += sin(_gait_ph) * amp * 0.7
 		roll_r += sin(_gait_ph) * amp * 1.4
 	_breath += delta
-	off.y += sin(_breath * 1.7) * 0.0022 * (1.0 - 0.5 * a)
-	off.x += sin(_breath * 1.1) * 0.0014 * (1.0 - 0.5 * a)
+	off.y += sin(_breath * 1.7) * 0.0022 * (1.0 - 0.5 * a) * held_k
+	off.x += sin(_breath * 1.1) * 0.0014 * (1.0 - 0.5 * a) * held_k
 	# recoil: back into the shoulder, muzzle up
 	_kick = lerpf(_kick, 0.0, _k(delta, 15.0))
 	# Aimed, the climb is the view's (the owner lifts it with the recoil) and
@@ -1959,6 +1968,14 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 				_chest_s.basis.orthonormalized().slerp(chest_now.basis.orthonormalized(), kc),
 				_chest_s.origin.lerp(chest_now.origin, kc))
 		placed += _clear_of_chest(_chest_s, placed, wb, butt)
+	# The wander is the man's whole aim drifting -- head, cheek and weapon
+	# together. It moved the view and left the weapon behind, so on the sights
+	# the scope swam about the view by the wander's whole size (twenty pixels
+	# and more on a scope at the eye) and a dot drifted off its own aim point.
+	if a > 0.0 and in_sway != Vector2.ZERO:
+		var rs := Basis(Vector3.UP, in_sway.x * a) * Basis(Vector3.RIGHT, in_sway.y * a)
+		placed = eye + rs * (placed - eye)
+		wb = rs * wb
 	weapon_mount.transform = Transform3D(wb, placed)
 
 ## Out of the chest. Whatever the pose has done -- carried low across him at a

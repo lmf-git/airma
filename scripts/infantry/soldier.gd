@@ -930,8 +930,9 @@ func _pose(delta: float, moved: Vector3) -> void:
 	# as far as he looks, not as far as he is: through a scope a man at three
 	# hundred metres fills as much of the screen as one at forty
 	var looks: float = far
-	if ear != null and ear.fov < 60.0:
-		looks *= ear.fov / 60.0
+	var ear_fov: float = float(ear.get_meta(&"look_fov", ear.fov)) if ear != null else 74.0
+	if ear_fov < 60.0:
+		looks *= ear_fov / 60.0
 	var right := Vector3(cos(yaw), 0.0, -sin(yaw))
 	var fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
 	body.in_move = Vector2(moved.dot(right), moved.dot(fwd))

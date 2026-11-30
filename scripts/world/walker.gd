@@ -355,6 +355,13 @@ var hold_ads := false
 var ads_latched := false
 ## How far into the sights he is, 0 hip and 1 shouldered.
 var _ads := 0.0
+## How far the view is magnified for aiming: the camera's own field, or on a
+## glass sight the field the scope's picture is worked to (`ScopeView`).
+var look_fov := BASE_FOV
+var scope_view: ScopeView = null
+## Where the first-person view is in his own frame (the camera is this, put out
+## into the world). See `_view`.
+var view_local := Transform3D()
 ## Field glasses, on B: the bomb bay lever in a cockpit and nothing at all out
 ## here. Up to the eyes they are eight power, and they come down again for
 ## anything the hands are wanted for -- the trigger, the sights, a reload, a run.
@@ -489,6 +496,8 @@ func _ready() -> void:
 	cam.fov = BASE_FOV
 	cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(cam)
+	scope_view = ScopeView.new(self)
+	add_child(scope_view)
 	add_to_group("hittable")
 	# The weapon is placed relative to the eye every tick. With the body
 	# interpolated and the camera not, the two were a tick apart and the rifle
@@ -628,6 +637,14 @@ func _unhandled_input(e: InputEvent) -> void:
 				dw = click
 			KEY_LEFT:
 				dw = -click
+			KEY_HOME:
+				# back to the zero, both turrets
+				if float(elev_mil.get(kit_idx, 0.0)) != 0.0 or float(wind_mil.get(kit_idx, 0.0)) != 0.0:
+					elev_mil[kit_idx] = 0.0
+					wind_mil[kit_idx] = 0.0
+					Sfx.play_ui(get_tree().current_scene, "clink", -14.0, 1.2)
+				get_viewport().set_input_as_handled()
+				return
 		if de != 0.0 or dw != 0.0:
 			elev_mil[kit_idx] = clampf(float(elev_mil.get(kit_idx, 0.0)) + de, -20.0, 40.0)
 			wind_mil[kit_idx] = clampf(float(wind_mil.get(kit_idx, 0.0)) + dw, -20.0, 20.0)
@@ -657,7 +674,7 @@ func _unhandled_input(e: InputEvent) -> void:
 			_free_pitch = clampf(_free_pitch - mm.y * 0.0042, -1.1, 1.1)
 			return
 		# slower through the sights, in proportion to how far they magnify
-		var k: float = 0.0032 * lerpf(1.0, cam.fov / BASE_FOV, maxf(_ads, _bino))
+		var k: float = 0.0032 * lerpf(1.0, look_fov / BASE_FOV, maxf(_ads, _bino))
 		yaw -= mm.x * k
 		pitch = clampf(pitch - mm.y * k, -1.4, 1.35)
 
@@ -1494,13 +1511,25 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		if third:
 			zoom = maxf(zoom, 44.0)
 		# the world opens out a little at a run
-		cam.fov = lerpf(BASE_FOV + 6.0 * _sprint_s, zoom, _ads * _ads * (3.0 - 2.0 * _ads))
+		var open: float = BASE_FOV + 6.0 * _sprint_s
+		var up_k: float = _ads * _ads * (3.0 - 2.0 * _ads)
+		look_fov = lerpf(open, zoom, up_k)
+		cam.fov = look_fov
+		if not third and g.get("scope", false):
+			# Through glass the eye stays where it is and the magnifying is
+			# done inside the scope (`ScopeView`): the view only closes in
+			# far enough for the eyepiece to fill it.
+			cam.fov = lerpf(open, ScopeView.EYE_FOV, up_k)
 		if _bino > 0.0:
 			cam.fov = lerpf(cam.fov, BINO_FOV, _bino * _bino * (3.0 - 2.0 * _bino))
+			look_fov = cam.fov
 			_glass_t -= delta
 			if _glass_t <= 0.0 and _bino > 0.9:
 				_glass_t = 0.2
 				_range_glass()
+		# what is being looked at is this close, whatever the view's own field
+		# (`Soldier._pose`, `Aircraft`'s animation rate)
+		cam.set_meta(&"look_fov", look_fov)
 	# his own frame: x to the right, y forward
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
@@ -1514,6 +1543,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	body.in_ready = 0.0 if (_sprint and moving) or chute or _grab_t >= 0.0 else 1.0
 	body.in_ads = _ads
 	body.in_lean = _lean if not chute else _chute_turn
+	body.in_sway = sway
 	if is_instance_valid(_canopy) and chute:
 		# the canopy banks into the turn
 		_canopy.rotation = Vector3(0.0, 0.0, -_chute_turn * 0.28)
@@ -1561,7 +1591,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 func _view(delta: float, ref: Basis) -> void:
 	# through the glasses there is no rifle in the way, and no shoulder either
 	var glass: bool = _bino > 0.5
-	body.visible = not arms.scoped() and not glass
+	body.visible = not glass
 	body.set_head_visible(third and not glass)
 	var up: Basis = ref * Basis(Vector3.UP, yaw + sway.x)
 	var look: Basis = up * Basis(Vector3.RIGHT, pitch + _recoil + sway.y)
@@ -1604,9 +1634,35 @@ func _view(delta: float, ref: Basis) -> void:
 		# out on the shoulder where it belongs (`Pilot.BUTT_ADS`), so the eye
 		# can be where the eye is.
 		var roll: Basis = look * Basis(Vector3.BACK, -_lean * 0.10)
-		cam.global_transform = Transform3D(roll, body.eye_pos())
+		# Worked in his own frame and only then put out into the world: the
+		# view's place against the body and the weapon in small numbers, for
+		# what is drawn a few centimetres from the eye (`ScopeView`).
+		var lb: Basis = global_transform.basis.orthonormalized().inverse() * roll
+		var eye_l: Vector3 = body.transform * body._eye_s
+		view_local = Transform3D(lb, eye_l + lb * Vector3(0.0, 0.0, -_eye_relief_gap(eye_l)))
+		cam.global_transform = global_transform * view_local
 		_aim_xf = cam.global_transform
 	_aim_laser()
+
+## Up to a glass sight the eye goes forward along the line until it is at the
+## eyepiece's eye relief (`ScopeView.EYE_RELIEF`). The weapon is placed by its
+## butt in the shoulder (`Pilot._place_weapon`), which leaves a scope's
+## eyepiece a hand's breadth and more out from the eye -- a small dark ring
+## with the picture lost in the middle of it. A man on a scope has his head
+## down on the comb and his eye where the picture is.
+func _eye_relief_gap(eye_l: Vector3) -> float:
+	if third or _ads <= 0.0 or not body.has_gun():
+		return 0.0
+	var g: Dictionary = body.gun
+	if not g.get("scope", false):
+		return 0.0
+	var ep: Dictionary = GunModel.eyepiece(g)
+	# in his own frame, like the eye: see `view_local`
+	var gx: Transform3D = body.transform * body.weapon_mount.transform * body.gun_node.transform
+	var at: Vector3 = gx * Vector3(0.0, float(g.get("sight", 0.08)), float(ep["z"]))
+	var gap: float = (at - eye_l).dot(-gx.basis.z.normalized()) - ScopeView.EYE_RELIEF
+	var k: float = _ads * _ads * (3.0 - 2.0 * _ads)
+	return clampf(gap, 0.0, 0.30) * k
 
 ## The rifle's IR laser (`IrLaser`), on the line of the sights: it leaves the
 ## muzzle and crosses the line of sight a hundred metres out, so the dot is on

@@ -577,7 +577,7 @@ func _animate_paced(delta: float) -> void:
 		return
 	# as far as it looks, not as far as it is: a long lens brings it closer
 	var far: float = eye.global_position.distance_to(global_position) \
-		* clampf(eye.fov / 70.0, 0.05, 1.0)
+		* clampf(float(eye.get_meta(&"look_fov", eye.fov)) / 70.0, 0.05, 1.0)
 	if far > 6000.0:
 		_anim_wait = 8
 	elif far > 2000.0:

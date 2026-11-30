@@ -30,7 +30,11 @@ func _init(owner_node: Walker) -> void:
 func _fight(delta: float) -> void:
 	w._shot_cd = maxf(w._shot_cd - delta, 0.0)
 	_queued = maxf(_queued - delta, 0.0)
-	w._bloom = maxf(w._bloom - delta * 0.035, 0.0)
+	# It settles in a fraction of a second, as the weapon does. At a flat
+	# 0.035 rad/s a full bloom on a weapon with a loose hip figure (the LMG,
+	# the DMR: 0.054 rad) took a second and a half to go, so every aimed
+	# shot after the first went out with most of it still on.
+	w._bloom = maxf(w._bloom * exp(-delta * 3.0) - delta * 0.004, 0.0)
 	w._recoil = lerpf(w._recoil, 0.0, clampf(delta * 8.0, 0, 1))
 	w.hit_t = maxf(w.hit_t - delta, 0.0)
 	w.kill_t = maxf(w.kill_t - delta, 0.0)
@@ -117,7 +121,15 @@ func _fight(delta: float) -> void:
 	s += clampf(Vector2(w.vel.x, w.vel.z).length() / Walker.RUN, 0.0, 1.0) * float(g["hip"]) * 1.4 * loose
 	if not w.on_floor:
 		s += float(g["hip"]) * 2.0
-	s += w._bloom * loose
+	# The bloom is the weapon jumping about from the hip. On the sights the
+	# recoil is in the view (the climb and the side kick, which the eye has
+	# to bring back), not in where the rounds go besides: a quarter of the
+	# hip bloom there put a sustained burst from a SAW, or a DMR fired at
+	# its rate, five times wider than the sights' own spread.
+	var bloom_k: float = 1.0 - 0.92 * w._ads
+	if w.mounted or w.prone:
+		bloom_k *= 0.5
+	s += w._bloom * bloom_k
 	# under fire: nobody holds a sight picture with rounds cracking past
 	s = s * (1.0 + 1.2 * w.suppression) + float(g["hip"]) * 0.5 * w.suppression
 	w.spread_now = s

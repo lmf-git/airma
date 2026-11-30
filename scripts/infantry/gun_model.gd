@@ -159,26 +159,45 @@ static func trigger_guard(st: SurfaceTool, y := -0.055) -> void:
 	blk(st, Vector3(0.010, 0.026, 0.006), Vector3(0, y - 0.012, -0.033))
 	blk(st, Vector3(0.004, 0.018, 0.006), Vector3(0, y - 0.010, 0.004))
 
+## Where a glass sight's eyepiece is, in the weapon's own frame: `z` the back
+## face of the glass the eye looks into, `r` its radius, `front` and `obj_r`
+## the objective's. The tube sizes are `sights`' own; keep the two together.
+static func eyepiece(g: Dictionary) -> Dictionary:
+	match String(g.get("reticle", "cross")):
+		"chevron":
+			return {"z": 0.03, "r": 0.020, "front": -0.18, "obj_r": 0.025}
+		"ring":
+			return {"z": 0.01, "r": 0.018, "front": -0.13, "obj_r": 0.022}
+	return {"z": 0.10, "r": 0.0205, "front": -0.27, "obj_r": 0.0235}
+
 ## The sight the man has fitted, on top of whatever this gun has to sit it on.
 ## `front_z` is where an iron front post goes, `base` the top of what it stands on.
 static func sights(k: Kit, g: Dictionary, front_z: float, base: float) -> void:
 	var st := k.at("metal")
 	var sy: float = g["sight"]
+	if g.get("scope", false):
+		# the glass at each end, set just proud of the caps: dark when the eye
+		# is off it, and the window `ScopeView` puts the magnified picture in
+		var ep: Dictionary = eyepiece(g)
+		var gl := k.at("glass")
+		tube(gl, ep["r"], ep["r"], ep["z"], ep["z"] + 0.0012, Vector3(0, sy, 0), 16)
+		tube(gl, ep["obj_r"], ep["obj_r"], ep["front"] - 0.0012, ep["front"], Vector3(0, sy, 0), 16)
 	if g.get("scope", false) and String(g.get("reticle", "cross")) == "chevron":
 		# the prism: short, squat, and square-shouldered on its mount
-		tube(st, 0.024, 0.024, -0.15, 0.03, Vector3(0, sy, 0), 8)
-		tube(st, 0.029, 0.029, -0.18, -0.15, Vector3(0, sy, 0), 8)
+		# (round enough to be a circle with the eye an inch off the back of it)
+		tube(st, 0.024, 0.024, -0.15, 0.03, Vector3(0, sy, 0), 20)
+		tube(st, 0.029, 0.029, -0.18, -0.15, Vector3(0, sy, 0), 20)
 		blk(st, Vector3(0.040, 0.030, 0.11), Vector3(0, sy - 0.012, -0.06))
 		blk(st, Vector3(0.022, sy - base, 0.10), Vector3(0, (sy + base) * 0.5 - 0.01, -0.06))
 	elif g.get("scope", false) and String(g.get("reticle", "cross")) == "ring":
-		tube(st, 0.022, 0.022, -0.11, 0.01, Vector3(0, sy, 0), 8)
-		tube(st, 0.026, 0.026, -0.13, -0.11, Vector3(0, sy, 0), 8)
+		tube(st, 0.022, 0.022, -0.11, 0.01, Vector3(0, sy, 0), 20)
+		tube(st, 0.026, 0.026, -0.13, -0.11, Vector3(0, sy, 0), 20)
 		blk(st, Vector3(0.020, sy - base, 0.08), Vector3(0, (sy + base) * 0.5 - 0.01, -0.05))
 	elif g.get("scope", false):
 		# a long tube with a bell at each end and two rings holding it
-		tube(st, 0.016, 0.016, -0.19, 0.05, Vector3(0, sy, 0), 10)
-		tube(st, 0.027, 0.020, -0.27, -0.19, Vector3(0, sy, 0), 10)
-		tube(st, 0.020, 0.024, 0.05, 0.10, Vector3(0, sy, 0), 10)
+		tube(st, 0.016, 0.016, -0.19, 0.05, Vector3(0, sy, 0), 16)
+		tube(st, 0.027, 0.020, -0.27, -0.19, Vector3(0, sy, 0), 20)
+		tube(st, 0.020, 0.024, 0.05, 0.10, Vector3(0, sy, 0), 24)
 		blk(st, Vector3(0.008, 0.026, 0.020), Vector3(0.022, sy, -0.06))
 		for rz in [-0.13, 0.0]:
 			blk(st, Vector3(0.036, sy - base + 0.004, 0.018), Vector3(0, (sy + base) * 0.5, rz))
@@ -207,6 +226,7 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 	k.add("furn", MeshKit.mat(POLY, 0.82, 0.04))
 	k.add("mag", MeshKit.mat(BLACK, 0.6, 0.3))
 	k.add("pump", MeshKit.mat(WOOD, 0.62, 0.02))
+	k.add("glass", MeshKit.mat(Color(0.035, 0.06, 0.085), 0.06, 0.7))
 	var id := String(g["id"])
 	match id:
 		"carbine":
@@ -302,11 +322,11 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 			blk(k.at("metal"), Vector3(0.026, 0.024, 0.02), Vector3(0, bore_y, mzz - 0.005))
 			slab(k.at("metal"), _p([mzz - 0.01, bore_y - 0.011, mzz - dev_len, bore_y - 0.006,
 				mzz - dev_len, bore_y + 0.006, mzz - 0.01, bore_y + 0.011]), 0.026)
-	for key in ["metal", "dark", "furn"]:
+	for key in ["metal", "dark", "furn", "glass"]:
 		if not _touched.has(k.at(key)):
 			continue
 		root.add_child(MeshKit.mi(MeshKit.finish(k.at(key), k.mats[key]),
-			{"metal": "Metal", "dark": "Receiver", "furn": "Furniture"}[key]))
+			{"metal": "Metal", "dark": "Receiver", "furn": "Furniture", "glass": "Glass"}[key]))
 	if g.get("dot", false):
 		# the dot itself: small, bright, and the only lit thing on the weapon
 		var dm := MeshKit.begin()
