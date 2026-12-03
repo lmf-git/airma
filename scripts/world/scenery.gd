@@ -738,14 +738,16 @@ func count_standing(pos_in: Vector3, radius: float) -> int:
 ## squash below, and the heap `Obstacles` leaves in the field to match it.
 const BLOCK_HEAP := 0.14
 
-func damage_area(pos_in: Vector3, radius: float) -> int:
+## `spare_shelled`: leave the blocks that are built wall by wall
+## (`BuildingShell`) to what their walls take.
+func damage_area(pos_in: Vector3, radius: float, spare_shelled := false) -> int:
 	# the benches, kiosks and planters in it go over as well, rather than
 	# standing whole with nothing left in them to stop a round
 	knock(pos_in, radius, Vector3.ZERO)
 	# A building you can no longer see is a building you can no longer hit.
 	# The field is in the chart there is now; what was built is recorded where
 	# it was built.
-	Obstacles.kill_near(pos_in, radius)
+	Obstacles.kill_near(pos_in, radius, spare_shelled)
 	return _fell(pos_in, radius, false)
 
 ## Buildings coming down, soonest first: [drawn transform, size, obstacle id,

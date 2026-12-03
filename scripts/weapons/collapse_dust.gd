@@ -97,6 +97,7 @@ func _make(xf: Transform3D, half: Vector2, lo: float, hi: float, strength: float
 		SmokeScreen.clouds.append(e)
 
 func _process(delta: float) -> void:
+	var _pd := Sim.prof_at()
 	_t += delta
 	var grow: float = clampf(_t / GROW, 0.0, 1.0)
 	var thin: float = clampf((_t - GROW - HOLD) / THIN, 0.0, 1.0)
@@ -113,6 +114,7 @@ func _process(delta: float) -> void:
 		mi.scale = Vector3.ONE * maxf(s, 0.001)
 	for e in _sight:
 		e[1] = float(e[2]) * grow * (1.0 - thin)
+	Sim.prof_end(&"fx.dust", _pd)
 	if thin >= 1.0:
 		queue_free()
 

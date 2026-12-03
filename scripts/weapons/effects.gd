@@ -836,15 +836,20 @@ static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 ## `flatten` false: the blast hurts and is seen, but leaves buildings to
 ## whoever set it off -- a mortar bomb wears them down (`Scenery.batter`)
 ## rather than levelling whatever its middle is near.
+## `breach` at or over nought: a shell, which holes the buildings it bursts
+## against that far round (walls, roof) rather than levelling them -- only a
+## building with no walls of its own to lose comes down, and only close to.
 static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
-		flatten := true) -> void:
+		flatten := true, breach := -1.0) -> void:
+	var shell: bool = breach >= 0.0
 	TownSet.glass_blast(pos, radius * 3.0)
-	TownSet.rig_blast(pos, maxf(radius * 0.8, 2.0))
-	TownSet.facade_blast(pos, radius * 0.75)
+	TownSet.rig_blast(pos, maxf((breach if shell else radius) * 0.8, 2.0))
+	TownSet.facade_blast(pos, breach if shell else radius * 0.75)
 	_blast_infantry(world, pos, maxf(radius * 0.8, 5.0))
 	# anything standing inside the blast comes down
 	if flatten and Scenery.current != null and is_instance_valid(Scenery.current) and radius > 5.0:
-		var flattened := Scenery.current.damage_area(pos, radius * 1.6)
+		var flattened := Scenery.current.damage_area(pos, breach * 2.0, true) if shell \
+			else Scenery.current.damage_area(pos, radius * 1.6)
 		if flattened > 0:
 			for i in mini(flattened, 3):
 				dust(world, pos + Vector3(randf_range(-radius, radius), 1.0,
@@ -1415,6 +1420,11 @@ class Debris extends Node3D:
 	## standing on its end in the rubble read as the scaffold still being up.
 	var lie := Vector3.ZERO
 	var _still := 0.0
+	## what is under it, where that was asked and ticks till it is asked again
+	var _floor_y := -INF
+	var _floor_at := Vector2.INF
+	var _floor_q := -INF
+	var _floor_n := 0
 
 	func _ready() -> void:
 		top_level = true
@@ -1429,6 +1439,7 @@ class Debris extends Node3D:
 		if not at_rest():
 			return
 		_still = 0.0
+		_floor_n = 0
 		vel = Vector3(randf_range(-0.3, 0.3), 0.0, randf_range(-0.3, 0.3))
 		set_physics_process(true)
 
@@ -1475,9 +1486,22 @@ class Debris extends Node3D:
 		global_position += vel * delta
 		rotation += spin * delta
 		# whatever is under it: a roof, a heap of rubble, a wall top -- not
-		# only the ground, which a piece landing on a heap sank through
-		var floor_y: float = maxf(Sim.height_at(global_position.x, global_position.z),
-			Obstacles.floor_under(global_position.x, global_position.z, global_position.y + 0.3))
+		# only the ground, which a piece landing on a heap sank through.
+		# What is under a point is the highest top below it, so it changes
+		# only as the piece goes sideways off where it was asked, or up past
+		# something -- or as a floor is blown away under it, which a few
+		# ticks late is soon enough. Asked then, not every tick: a building
+		# coming down throws hundreds, and every one asking every tick was
+		# most of the frame.
+		var gp: Vector3 = global_position
+		_floor_n -= 1
+		if _floor_n <= 0 or gp.y > _floor_q + 0.5 or absf(gp.x - _floor_at.x) > 0.5 \
+				or absf(gp.z - _floor_at.y) > 0.5:
+			_floor_y = maxf(Sim.height_at(gp.x, gp.z), Obstacles.floor_under(gp.x, gp.z, gp.y + 0.3))
+			_floor_at = Vector2(gp.x, gp.z)
+			_floor_q = gp.y
+			_floor_n = 12
+		var floor_y: float = _floor_y
 		if floats:
 			floor_y = maxf(floor_y, Sim.sea_surface(global_position.x,
 				global_position.z))

@@ -36,6 +36,12 @@ func parse_arg(a: String) -> bool:
 		_rig_test = true
 	elif a == "--facadetest":
 		_facade_test = true
+	elif a == "--shelltest":
+		_st_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--collapseprof":
+		_cp_test = true
+		world.street_fight.skip_deploy = true
 	elif a == "--holetest":
 		_hole_test = true
 	elif a == "--dolltest":
@@ -1866,6 +1872,266 @@ func _run_facade_test() -> void:
 	await _rig_photo(eye + out_n * 6.0, fr * Vector3(0, 1.0, 0), "facade_heap")
 	print("[facade] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
 	world.get_tree().quit()
+
+#region --shelltest
+## The gunship's guns against a town block, from above as it fires: each
+## round bursts on the roof, not in the street under it; a 40 mm holes the
+## roof and leaves the building standing; it takes a few 105s, not one, to
+## bring a block down. --preset=cqb:foot --cqbtown=1 --shelltest
+var _st_test := false
+
+func tick_shell_test() -> void:
+	if not _st_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_st_test = false
+	_run_shell_test()
+
+func _st_shells(sh: BuildingShell, gun: Dictionary, lp: Vector3) -> Vector3:
+	var aim: Vector3 = sh.frame * lp
+	var from: Vector3 = aim + Vector3(600.0, 900.0, 300.0)
+	var s := GunShell.new()
+	s.vel = (aim - from).normalized() * float(gun["muzzle"])
+	s.drag = 0.0
+	s.damage = float(gun["damage"])
+	s.blast = float(gun["blast"])
+	s.frag = float(gun["frag"])
+	s.life = 10.0
+	world.add_child(s)
+	s.global_position = aim - s.vel.normalized() * 60.0
+	Sim.last_burst = Vector3.INF
+	while is_instance_valid(s):
+		await world.get_tree().physics_frame
+	for k in 10:
+		await world.get_tree().physics_frame
+	return Sim.last_burst
+
+func _st_roof(sh: BuildingShell) -> Array:
+	var n := 0
+	var up := 0
+	for s in sh.storeys:
+		for p in (s as Dictionary)["parts"]:
+			if String(p[4]) == "roof":
+				n += 1
+				if bool(p[3]):
+					up += 1
+	return [up, n]
+
+func _run_shell_test() -> void:
+	var bad: Array = []
+	var guns: Dictionary = {}
+	for g in (JetSpec.get_spec("ac130")["guns"] as Array):
+		guns[String(g["id"])] = g
+	var tall: Array = []
+	for t in TownSet.live:
+		for h in (t as TownSet)._hollowed:
+			if (h as Array).size() < 7 or not is_instance_valid(h[6]):
+				continue
+			var sh: BuildingShell = h[6]
+			if Obstacles.top_of(sh.block_id) - sh.frame.origin.y > 13.0:
+				tall.append(sh)
+	if tall.size() < 2:
+		print("[shell] RESULT: SKIPPED -- not two opened buildings four storeys tall")
+		world.get_tree().quit()
+		return
+	# the 40 mm, ten rounds onto one roof
+	var a: BuildingShell = tall[0]
+	var roof_y: float = Obstacles.top_of(a.block_id) - a.frame.origin.y
+	var first: Vector3 = await _st_shells(a, guns["g40"], Vector3(1.0, roof_y, -1.0))
+	var burst_y: float = (a.frame.affine_inverse() * first).y if first != Vector3.INF else -999.0
+	print("[shell] 40 mm onto a roof %.1f m up: burst at %.1f m (building frame)" % [roof_y, burst_y])
+	if absf(burst_y - roof_y) > 1.5:
+		bad.append("a 40 mm round burst %.1f m from the roof it hit" % (burst_y - roof_y))
+	for i in 9:
+		await _st_shells(a, guns["g40"], Vector3(randf_range(-0.5, 0.5) * a.half.x, roof_y,
+			randf_range(-0.5, 0.5) * a.half.y))
+	var rf: Array = _st_roof(a)
+	print("[shell] ten 40 mm rounds: block %s, roof tiles %d of %d left, storeys %d" % [
+		"DOWN" if Obstacles.gone(a.block_id) else "standing", rf[0], rf[1], a.storeys.size()])
+	if Obstacles.gone(a.block_id):
+		bad.append("ten 40 mm rounds on the roof brought the whole block down")
+	if rf[1] > 0 and int(rf[0]) >= int(rf[1]):
+		bad.append("ten 40 mm rounds left the roof whole")
+	# the 105, until the block is down
+	var b: BuildingShell = tall[1]
+	var id: int = b.block_id
+	var hits := 0
+	while not Obstacles.gone(id) and hits < 30 and is_instance_valid(b):
+		# at the foot of the wall that faces the gunship
+		var top: float = 1.5
+		var toward: Vector3 = b.frame.basis.inverse() * Vector3(600.0, 0.0, 300.0)
+		var face: Vector3 = Vector3(signf(toward.x) * (b.half.x + 0.3), top, randf_range(-0.7, 0.7) * b.half.y) \
+			if absf(toward.x) / b.half.y > absf(toward.z) / b.half.x \
+			else Vector3(randf_range(-0.7, 0.7) * b.half.x, top, signf(toward.z) * (b.half.y + 0.3))
+		var bp: Vector3 = await _st_shells(b, guns["g105"], face)
+		var gone_n := 0
+		for st in b.storeys:
+			for p in (st as Dictionary)["parts"]:
+				if not bool(p[3]):
+					gone_n += 1
+		print("[shell]   105 #%d aimed at %s, burst at %s m; parts gone %d" % [hits + 1, str(face.round()),
+			str((b.frame.affine_inverse() * bp).round()) if bp != Vector3.INF else "nowhere", gone_n])
+		hits += 1
+		for k in Engine.physics_ticks_per_second:
+			await world.get_tree().physics_frame
+		while is_instance_valid(b) and b._settling:
+			await world.get_tree().physics_frame
+		if hits <= 6 or hits % 5 == 0:
+			print("[shell] %d 105: block %s, storeys %d" % [hits, "DOWN" if Obstacles.gone(id) else "standing",
+				b.storeys.size() if is_instance_valid(b) else 0])
+	print("[shell] 105s to bring a %.0f m block down: %s" % [Obstacles.top_of(id) - b.frame.origin.y if is_instance_valid(b) else 0.0,
+		str(hits) if Obstacles.gone(id) else "more than %d" % hits])
+	if Obstacles.gone(id) and hits <= 1:
+		bad.append("one 105 brought the whole block down")
+	print("[shell] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --collapseprof
+## What a building coming down costs the frame: a tall block shot round its
+## second storey and then its ground floor until it is down, every frame timed
+## and the slowest named by `Sim.prof_*`. A man stands inside storey 2 and one
+## inside the ground floor: each should die as what is over him lands.
+## --preset=cqb:foot --cqbtown=1 --collapseprof
+var _cp_test := false
+var _cp_on := false
+var _cp_last := 0
+var _cp_frames: Array = []
+var _cp_shots: Array = []
+var _cp_dead: Dictionary = {}
+
+func tick_collapse_prof() -> void:
+	if _cp_on:
+		var now: int = Time.get_ticks_usec()
+		var tags: Array = Sim.prof_report().slice(0, 8)
+		_cp_frames.append([now - _cp_last, tags])
+		_cp_last = now
+		Sim.prof_reset()
+	if not _cp_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_cp_test = false
+	_run_collapse_prof()
+
+func _cp_rocket(at: Vector3) -> void:
+	var t0: int = Time.get_ticks_usec()
+	_rocket_at(at)
+	_cp_shots.append(Time.get_ticks_usec() - t0)
+
+func _cp_man(sh: BuildingShell, lp: Vector3) -> Soldier:
+	world.cqb._spawn(1, 20 + _cp_dead.size() + _cp_shots.size())
+	for s in [world.cqb.soldiers[-1]]:
+		if is_instance_valid(s):
+			var m: Soldier = s
+			m.set_meta("cp", true)
+			m.died.connect(func(_w, _k, _h) -> void: _cp_dead[m.get_instance_id()] = true)
+			m.global_position = sh.frame * lp
+			m.set_process(false)
+			m.set_physics_process(false)
+			return m
+	return null
+
+func _run_collapse_prof() -> void:
+	var bad: Array = []
+	var shell: BuildingShell = null
+	var w: Vector3 = world.walker.global_position
+	var best := INF
+	for t in TownSet.live:
+		for h in (t as TownSet)._hollowed:
+			if (h as Array).size() < 7 or not is_instance_valid(h[6]):
+				continue
+			var sh: BuildingShell = h[6]
+			var tall: float = Obstacles.top_of(sh.block_id) - sh.frame.origin.y
+			var d: float = (h[3] as Vector3).distance_to(w)
+			if tall > 13.0 and d < best:
+				best = d
+				shell = sh
+	if shell == null:
+		print("[cprof] RESULT: SKIPPED -- no opened building four storeys tall")
+		world.get_tree().quit()
+		return
+	var fr: Transform3D = shell.frame
+	print("[cprof] block %d: %.0f m tall, %d storeys over the ground floor once built" % [shell.block_id,
+		Obstacles.top_of(shell.block_id) - fr.origin.y, roundi((Obstacles.top_of(shell.block_id) - Obstacles.centre_of(shell.block_id).y) / TownSet.STOREY)])
+	Sim.profiling = true
+	Sim.prof_reset()
+	for k in 30:
+		await world.get_tree().process_frame
+	_cp_on = true
+	_cp_last = Time.get_ticks_usec()
+	var y2: float = TownSet.STOREY * 1.5
+	var ring: Array = []
+	for f in [[Vector3(0, 0, 1), shell.half.x, shell.half.y], [Vector3(0, 0, -1), shell.half.x, shell.half.y],
+			[Vector3(1, 0, 0), shell.half.y, shell.half.x], [Vector3(-1, 0, 0), shell.half.y, shell.half.x]]:
+		var nrm: Vector3 = f[0]
+		var along := Vector3(nrm.z, 0, nrm.x)
+		var u: float = -float(f[1]) + 2.0
+		while u < float(f[1]) - 1.0:
+			ring.append(nrm * (float(f[2]) + 0.3) + along * u + Vector3(0, y2, 0))
+			u += 5.0
+	# the first rocket builds the storeys; then the men go in
+	_cp_rocket(fr * (ring[0] as Vector3))
+	for k in 10:
+		await world.get_tree().physics_frame
+	var low_man: Soldier = _cp_man(shell, Vector3(-1.0, 0.05, -0.5))
+	var low_id: int = low_man.get_instance_id() if low_man != null else 0
+	var n0: int = shell.storeys.size()
+	for p in ring:
+		if shell.storeys.size() < n0 or Obstacles.gone(shell.block_id):
+			break
+		_cp_rocket(fr * (p as Vector3))
+		for k in 10:
+			await world.get_tree().physics_frame
+	for k in Engine.physics_ticks_per_second * 2:
+		await world.get_tree().physics_frame
+	print("[cprof] a storey down (%d -> %d storeys); the man on the ground floor %s" % [n0,
+		shell.storeys.size(), "none placed" if low_id == 0 else ("DEAD" if _cp_dead.has(low_id) else "alive")])
+	if low_id == 0:
+		bad.append("nobody to stand in it")
+	elif not _cp_dead.has(low_id):
+		bad.append("the man on the ground floor lived when it came down")
+	# and one on what is the ground floor now, for the last of it
+	var last_man: Soldier = _cp_man(shell, Vector3(1.0, shell._floor_y(0) + 0.05, 0.5)) \
+		if not Obstacles.gone(shell.block_id) else null
+	var last_id: int = last_man.get_instance_id() if last_man != null else 0
+	var id: int = shell.block_id
+	var guard := 0
+	while not Obstacles.gone(id) and guard < 90:
+		var p2: Vector3 = ring[guard % ring.size()]
+		_cp_rocket(fr * Vector3(p2.x, 1.4, p2.z))
+		guard += 1
+		for k in 10:
+			await world.get_tree().physics_frame
+		var wait := 0
+		while is_instance_valid(shell) and shell._settling and wait < 1200:
+			await world.get_tree().physics_frame
+			wait += 1
+	for k in Engine.physics_ticks_per_second * 4:
+		await world.get_tree().physics_frame
+	_cp_on = false
+	print("[cprof] block %s after %d rockets at the ground floor; the man in it %s; %d pieces about" % [
+		"DOWN" if Obstacles.gone(id) else "standing", guard,
+		"none placed" if last_id == 0 else ("DEAD" if _cp_dead.has(last_id) else "alive"),
+		world.get_tree().get_node_count_in_group("wreckage")])
+	if last_id != 0 and not _cp_dead.has(last_id):
+		bad.append("the man on the last ground floor lived")
+	var times: Array = []
+	for f in _cp_frames:
+		times.append(int(f[0]))
+	times.sort()
+	var shots: Array = _cp_shots.duplicate()
+	shots.sort()
+	print("[cprof] %d frames, median %.1f ms, 99th %.1f ms, worst %.1f ms; %d rockets, median %.1f ms, worst %.1f ms each" % [
+		times.size(), times[times.size() >> 1] / 1000.0, times[int(times.size() * 0.99)] / 1000.0,
+		times[-1] / 1000.0, shots.size(), shots[shots.size() >> 1] / 1000.0, shots[-1] / 1000.0])
+	var idx: Array = range(_cp_frames.size())
+	idx.sort_custom(func(a, b): return int(_cp_frames[a][0]) > int(_cp_frames[b][0]))
+	for k in idx.slice(0, 10):
+		var parts := PackedStringArray()
+		for r in _cp_frames[k][1]:
+			parts.append("%s %.1f" % [String(r[0]), float(r[1]) * 0.001])
+		print("[cprof]   %.1f ms: %s" % [int(_cp_frames[k][0]) / 1000.0, ", ".join(parts)])
+	print("[cprof] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
 
 func _shell_top(sh: BuildingShell) -> float:
 	var top := -INF

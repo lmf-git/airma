@@ -15,6 +15,11 @@ func _exit_tree() -> void:
 var vel := Vector3.ZERO
 var damage := 120.0
 var blast := 8.0
+## How far round where it bursts it takes a building's walls and roof apart
+## (`TownSet.facade_blast`); below nought, a quarter of the blast. A shell is
+## a hole in a building, not the building: a 40 mm round on a roof took out
+## every block within fourteen metres of it.
+var breach := -1.0
 ## How far its fragments reach men in the open, where that is further than
 ## the fireball: nothing, unless whoever fires it says so.
 var frag := 0.0
@@ -160,6 +165,14 @@ func _fly(delta: float) -> void:
 	var clear_by: float = to.y - maxf(bed, sea_b)
 	if clear_by > 400.0:
 		_ground_in = (clear_by - 250.0) / maxf(vel.length() * 2.0, 50.0)
+	# What is built is in its way as much as the ground is. It was not
+	# asked: a gunship's round went in at the roof and burst in the street
+	# under it, inside the building. Only near the ground, where buildings are.
+	if clear_by < 150.0:
+		var wall_t: float = Obstacles.segment(from, to)
+		if wall_t < 1.0 and not Obstacles.is_light(Obstacles.seg_id):
+			_burst(from.lerp(to, wall_t) - vel.normalized() * 0.2)
+			return
 	if to.y <= sea_b and bed < sea_b:
 		# a shell striking the sea goes off at the surface
 		Effects.splash(get_tree().current_scene,
@@ -169,6 +182,9 @@ func _fly(delta: float) -> void:
 		_burst(Vector3(to.x, bed, to.z))
 	elif life <= 0.0:
 		queue_free()
+
+func _breach() -> float:
+	return breach if breach >= 0.0 else blast * 0.25
 
 func _burst(at: Vector3) -> void:
 	if Sim.debug_weapons and has_meta("aim"):
@@ -182,11 +198,11 @@ func _burst(at: Vector3) -> void:
 	if harmless:
 		var was_m: bool = Effects.mute_blast
 		Effects.mute_blast = true
-		Effects.explosion(get_tree().current_scene, at, blast)
+		Effects.explosion(get_tree().current_scene, at, blast, true, true, _breach())
 		Effects.mute_blast = was_m
 		queue_free()
 		return
-	Effects.explosion(get_tree().current_scene, at, blast)
+	Effects.explosion(get_tree().current_scene, at, blast, true, true, _breach())
 	# The fireball is not what a shell kills men with. A soldier is not in
 	# the list below -- he is not a radar contact -- so all he ever took was
 	# the explosion's own share, which reaches four fifths of the blast and

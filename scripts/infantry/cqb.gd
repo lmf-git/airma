@@ -242,6 +242,7 @@ func _survey() -> void:
 	_edit_seen = Obstacles.edit_count()
 	_mark_men(Vector2i.ZERO, Vector2i(_n - 1, _n - 1))
 	_mark_vehicles(Vector2i.ZERO, Vector2i(_vn - 1, _vn - 1))
+	_count_open()
 	_comp = _components(_nav, _n)
 	_vcomp = _components(_vnav, _vn)
 	_paint_map()
@@ -259,6 +260,7 @@ func _refresh_routes(delta: float) -> void:
 	if _edit_t > 0.0 or Obstacles.edit_count() == _edit_seen:
 		return
 	_edit_t = 0.5
+	var _pr := Sim.prof_at()
 	var arena := Rect2(_corner, Vector2(HALF, HALF) * 2.0)
 	var dirty: Array = []
 	if _edit_seen < Obstacles.edit_base:
@@ -270,15 +272,62 @@ func _refresh_routes(delta: float) -> void:
 				dirty.append(r.intersection(arena))
 	_edit_seen = Obstacles.edit_count()
 	if dirty.is_empty():
+		Sim.prof_end(&"cqb.routes", _pr)
 		return
+	# A building coming down is a hundred edits, a bay of wall each, nearly
+	# all on top of one another: each was marked afresh, the same cells over
+	# and over -- two and a half seconds in one frame for one block. Marked
+	# once, as the few patches they come to.
+	var men: Array = []
+	var cars: Array = []
 	for r in dirty:
 		var rr: Rect2 = (r as Rect2).grow(BODY_PAD + CELL)
-		_mark_men(_cell_of(rr.position, CELL, _n), _cell_of(rr.end, CELL, _n))
+		men.append(Rect2i(_cell_of(rr.position, CELL, _n), Vector2i.ZERO).expand(_cell_of(rr.end, CELL, _n)))
 		var rv: Rect2 = (r as Rect2).grow(VCELL)
-		_mark_vehicles(_cell_of(rv.position, VCELL, _vn), _cell_of(rv.end, VCELL, _vn))
+		cars.append(Rect2i(_cell_of(rv.position, VCELL, _vn), Vector2i.ZERO).expand(_cell_of(rv.end, VCELL, _vn)))
+	for c in _merged(men):
+		_mark_men((c as Rect2i).position, (c as Rect2i).end)
+	for c in _merged(cars):
+		_mark_vehicles((c as Rect2i).position, (c as Rect2i).end)
+	_count_open()
 	_comp = _components(_nav, _n)
 	_vcomp = _components(_vnav, _vn)
 	_paint_map()
+	Sim.prof_end(&"cqb.routes", _pr)
+
+## Cell rectangles (inclusive corners, as `_mark_men` takes them) run together
+## wherever they overlap or touch, until none do.
+static func _merged(rects: Array) -> Array:
+	var out: Array = []
+	for r in rects:
+		var cur: Rect2i = r
+		var grew := true
+		while grew:
+			grew = false
+			for i in range(out.size() - 1, -1, -1):
+				var o: Rect2i = out[i]
+				# inclusive corners: grown by one, touching counts
+				if cur.grow(1).intersects(o):
+					cur = cur.merge(o)
+					out.remove_at(i)
+					grew = true
+		out.append(cur)
+	return out
+
+## How many cells are open on each grid, for the tests.
+func _count_open() -> void:
+	var free := 0
+	for j in _n:
+		for i in _n:
+			if not _nav.is_point_solid(Vector2i(i, j)):
+				free += 1
+	stats["free_cells"] = free
+	var open_v := 0
+	for j in _vn:
+		for i in _vn:
+			if not _vnav.is_point_solid(Vector2i(i, j)):
+				open_v += 1
+	stats["vehicle_cells"] = open_v
 
 func _cell_of(p: Vector2, size: float, n: int) -> Vector2i:
 	return Vector2i(clampi(int(floor((p.x - _corner.x) / size)), 0, n - 1),
@@ -308,7 +357,6 @@ func _mark_men(lo: Vector2i, hi: Vector2i) -> void:
 		_stamp(oid, lo, hi)
 	# Hugging a wall is how a man gets hung up on its corner, so the open
 	# middle of an alley is cheaper to walk than its edges.
-	var free := 0
 	for j in range(maxi(lo.y - 1, 0), mini(hi.y + 1, _n - 1) + 1):
 		for i in range(maxi(lo.x - 1, 0), mini(hi.x + 1, _n - 1) + 1):
 			var id := Vector2i(i, j)
@@ -320,17 +368,18 @@ func _mark_men(lo: Vector2i, hi: Vector2i) -> void:
 				if _nav.is_in_boundsv(q) and _nav.is_point_solid(q):
 					tight = true
 			_nav.set_point_weight_scale(id, 1.6 if tight else 1.0)
-	for j in _n:
-		for i in _n:
-			if not _nav.is_point_solid(Vector2i(i, j)):
-				free += 1
-	stats["free_cells"] = free
 
 ## One structure onto the men's grid, within cells `lo` to `hi`.
 func _stamp(oid: int, lo: Vector2i, hi: Vector2i) -> void:
 	var half: Vector2 = Obstacles.half_of(oid)
 	var at: Vector3 = Obstacles.centre_of(oid)
 	var top: float = Obstacles.top_of(oid)
+	# the storeys of a building over the street: nothing a man walks into,
+	# and a block knocked about has hundreds of them over the one footprint.
+	# Asked of each cell below; ruled out at once here, with room for the
+	# ground falling away under one end of it.
+	if at.y - _ground(at.x, at.z) > 1.85 + 2.0:
+		return
 	var yaw: float = Obstacles.yaw_of(oid)
 	var c: float = cos(yaw)
 	var s: float = -sin(yaw)                 # as `Obstacles` keeps it
@@ -387,7 +436,6 @@ static func _seg_in_box(px: float, pz: float, dx: float, dz: float, ex: float, e
 ## The vehicles' grid over cells `lo` to `hi`. Its cells are wider than the
 ## pad it asks with is short of, so a wall between two middles is caught.
 func _mark_vehicles(lo: Vector2i, hi: Vector2i) -> void:
-	var open_v := 0
 	for j in range(lo.y, hi.y + 1):
 		for i in range(lo.x, hi.x + 1):
 			var vx: float = _corner.x + (i + 0.5) * VCELL
@@ -399,11 +447,6 @@ func _mark_vehicles(lo: Vector2i, hi: Vector2i) -> void:
 			_vnav.set_point_solid(vid, hit_id >= 0 and not soft)
 			# passable, but the open road is preferred to somebody's wall
 			_vnav.set_point_weight_scale(vid, 2.5 if soft else 1.0)
-	for j in _vn:
-		for i in _vn:
-			if not _vnav.is_point_solid(Vector2i(i, j)):
-				open_v += 1
-	stats["vehicle_cells"] = open_v
 
 ## The survey as a picture: what is solid and what is street. This is the
 ## map in the corner of the screen.

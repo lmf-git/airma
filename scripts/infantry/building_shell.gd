@@ -56,6 +56,7 @@ func setup(t: TownSet, id: int, at: Vector3, xf: Transform3D, h2: Vector2, m: Ma
 	storeys = [{"parts": parts, "mesh": ground_mesh, "h": TownSet.STOREY}]
 	_block_y = Obstacles.centre_of(id).y
 	_block_h = Obstacles.height_of(id)
+	Obstacles.set_shelled(id)
 
 ## Put the block's box back the way `TownSet` left it.
 func restore() -> void:
@@ -80,6 +81,21 @@ static func bays(along: Vector3, off: Vector3, from: float, to: float, y0: float
 		out.append([size, off + along * (a + w * 0.5) + Vector3(0, (y0 + y1) * 0.5, 0)])
 	return out
 
+## How wide a tile of roof or floor is, at most.
+const TILE := 4.0
+
+## A roof or a floor, `y` its middle in the building's frame, as tiles: [size, middle] each.
+func tiles(y: float) -> Array:
+	var out: Array = []
+	var nx: int = maxi(1, ceili(half.x * 2.0 / TILE))
+	var nz: int = maxi(1, ceili(half.y * 2.0 / TILE))
+	var w := Vector2(half.x * 2.0 / float(nx), half.y * 2.0 / float(nz))
+	for i in nx:
+		for j in nz:
+			out.append([Vector3(w.x, SLAB, w.y), Vector3(-half.x + w.x * (float(i) + 0.5), y,
+				-half.y + w.y * (float(j) + 0.5))])
+	return out
+
 ## The storeys above the ground floor, in place of the solid block.
 func ensure_upper() -> void:
 	if upper or Obstacles.gone(block_id):
@@ -98,11 +114,14 @@ func ensure_upper() -> void:
 	for k in n:
 		var y0: float = base - frame.origin.y + sh * float(k)
 		var parts: Array = []
-		var slab := [Vector3(half.x * 2.0, SLAB, half.y * 2.0), Vector3(0, y0 + SLAB * 0.5, 0),
-			block_id if k == 0 else -1, true, "slab"]
-		if k > 0:
-			slab[2] = _box(slab[0], slab[1], yaw)
-		parts.append(slab)
+		if k == 0:
+			parts.append([Vector3(half.x * 2.0, SLAB, half.y * 2.0), Vector3(0, y0 + SLAB * 0.5, 0),
+				block_id, true, "slab"])
+		else:
+			# in tiles, as the roof is: a shell that comes in at the roof
+			# goes on down through the floors under it
+			for r in tiles(y0 + SLAB * 0.5):
+				parts.append([r[0], r[1], _box(r[0], r[1], yaw), true, "slab"])
 		var wall_top: float = y0 + sh - (SLAB if k == n - 1 else 0.0)
 		for f in [[Vector3(1, 0, 0), Vector3(0, 0, half.y - t * 0.5), half.x],
 				[Vector3(1, 0, 0), Vector3(0, 0, -half.y + t * 0.5), half.x],
@@ -111,10 +130,10 @@ func ensure_upper() -> void:
 			for b in bays(f[0], f[1], -float(f[2]), float(f[2]), y0 + SLAB, wall_top, t):
 				parts.append([b[0], b[1], _box(b[0], b[1], yaw), true, "wall"])
 		if k == n - 1:
-			var roof := [Vector3(half.x * 2.0, SLAB, half.y * 2.0), Vector3(0, y0 + sh - SLAB * 0.5, 0),
-				-1, true, "roof"]
-			roof[2] = _box(roof[0], roof[1], yaw)
-			parts.append(roof)
+			# in tiles, as the walls are in bays: a shell through the roof
+			# is a hole in it, not the roof gone or the roof untouched
+			for r in tiles(y0 + sh - SLAB * 0.5):
+				parts.append([r[0], r[1], _box(r[0], r[1], yaw), true, "roof"])
 		var mi := MeshInstance3D.new()
 		mi.name = "Storey"
 		add_child(mi)
@@ -161,12 +180,16 @@ func blast(at: Vector3, r: float) -> int:
 	if lp.y + r > TownSet.STOREY - 0.2:
 		ensure_upper()
 	var world: Node = get_tree().current_scene
+	# whoever brought it down is who killed anyone under it
+	if is_instance_valid(Effects.credit):
+		_crusher = Effects.credit
 	var gone := 0
 	for k in storeys.size():
 		var s: Dictionary = storeys[k]
 		var changed := false
 		for p in s["parts"]:
-			if not bool(p[3]) or not (String(p[4]) in ["wall", "inner"]):
+			if not bool(p[3]) or not (String(p[4]) in ["wall", "inner", "roof", "slab"]) \
+					or int(p[2]) == block_id:
 				continue
 			if _dist(lp, p[0], p[1]) > r:
 				continue
@@ -254,16 +277,28 @@ func _left(k: int) -> float:
 			up += a
 	return up / all if all > 0.0 else 1.0
 
+## The most bays of a storey that come down that throw lumps.
+const FALL_LUMPS := 12
+
 ## Storey `k` comes down: its walls go, and every storey above drops by its
 ## height onto its floor (the ground, for the ground floor). Returns how long
 ## the drop takes to land, for what comes next to wait on.
 func _fall(k: int) -> float:
+	var _pf := Sim.prof_at()
+	var t: float = _fall_now(k)
+	Sim.prof_end(&"town.fall", _pf)
+	return t
+
+func _fall_now(k: int) -> float:
 	# what is over it has to be there to come down
 	ensure_upper()
 	var world: Node = get_tree().current_scene
 	var s: Dictionary = storeys[k]
 	var h: float = s["h"]
 	var keep: Array = []
+	# lumps from some of its walls, not all: the dust is most of a storey
+	# coming down, and every lump is something falling, each tick, until it lands
+	var lumps := 0
 	for p in s["parts"]:
 		if not bool(p[3]):
 			continue
@@ -271,7 +306,8 @@ func _fall(k: int) -> float:
 			p[3] = false
 			if int(p[2]) >= 0:
 				Obstacles.remove(int(p[2]))
-			if randf() < 0.5:
+			if lumps < FALL_LUMPS and randf() < 0.5:
+				lumps += 1
 				_rubble(world, p[0], p[1], Vector3(0, (p[1] as Vector3).y, 0))
 		elif String(p[4]) == "roof":
 			# with nothing under it the roof comes down too
@@ -289,6 +325,9 @@ func _fall(k: int) -> float:
 					ch.queue_free()
 	var drop_t: float = sqrt(2.0 * h / 9.81)
 	var above_n: int = storeys.size() - 1 - k
+	# anyone in the storey is under what comes down onto it
+	var lo: float = _floor_y(k)
+	_after(drop_t * 0.8, func() -> void: _crush(lo, lo + h))
 	if k + 1 >= storeys.size():
 		# The top storey, or the only one. What it had for a floor is the
 		# roof of the storey under it now.
@@ -349,6 +388,34 @@ func _fall(k: int) -> float:
 	# and anything lying on a floor that has just come down a storey
 	Effects.wake_debris(frame, half, _floor_y(k) - 0.5)
 	return drop_t
+
+## Who set the last blast off against it: a collapse is theirs.
+var _crusher: Node = null
+
+## Everyone standing in the building between `lo` and `hi` (its frame) when
+## what was over them lands: men on foot and the player alike. A storey coming
+## down onto the men in it left them standing in the rubble.
+func _crush(lo: float, hi: float) -> void:
+	if not is_inside_tree():
+		return
+	var inv: Transform3D = frame.affine_inverse()
+	var who: Array = get_tree().get_nodes_in_group("infantry")
+	for n in get_tree().get_nodes_in_group("hittable"):
+		if n is Walker and not who.has(n):
+			who.append(n)
+	var was_cause: String = KillFeed.cause
+	KillFeed.cause = "explosion"
+	for n in who:
+		if not is_instance_valid(n) or not (n is Node3D) or not n.has_method("take_hit"):
+			continue
+		if n.has_method("is_alive") and not n.is_alive():
+			continue
+		var lp: Vector3 = inv * (n as Node3D).global_position
+		if absf(lp.x) > half.x + 0.2 or absf(lp.z) > half.y + 0.2 \
+				or lp.y < lo - 0.6 or lp.y > hi - 0.3:
+			continue
+		n.take_hit(1000.0, _crusher if is_instance_valid(_crusher) else null)
+	KillFeed.cause = was_cause
 
 ## `n` storeys have come down onto storey `k`: the more that fell, the more of
 ## its walls the landing knocks out. The same bays on every machine in a

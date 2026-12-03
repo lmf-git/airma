@@ -102,6 +102,7 @@ static func clear() -> void:
 	_rubble_of.clear()
 	_rubble_more.clear()
 	_heap_ids.clear()
+	_shelled.clear()
 	_ent = PackedFloat32Array()
 	_laid = PackedFloat32Array()
 	_dead = PackedByteArray()
@@ -903,13 +904,22 @@ static func wear_of(id: int) -> float:
 ## Take everything inside a blast out of the field. Called by whatever flattens
 ## the meshes, so the two stay in step -- a building you can no longer see is a
 ## building you can no longer hit.
-static func kill_near(pos: Vector3, radius: float) -> void:
+## Blocks built wall by wall (`BuildingShell`): a shell holes them and leaves
+## the rest to what their walls can hold up. See `kill_near`.
+static var _shelled := {}
+
+static func set_shelled(id: int) -> void:
+	_shelled[id] = true
+
+static func kill_near(pos: Vector3, radius: float, spare_shelled := false) -> void:
 	if _dead.is_empty():
 		return
 	var r2 := radius * radius
 	for id in _ids_in(Vector2(pos.x - radius, pos.z - radius),
 			Vector2(pos.x + radius, pos.z + radius), true):
 		if not _squash.has(id) or _dead[id] == GONE:
+			continue
+		if spare_shelled and _shelled.has(id):
 			continue
 		var b: int = id * STRIDE
 		var dx: float = _ent[b] - pos.x

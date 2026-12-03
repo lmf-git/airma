@@ -863,6 +863,7 @@ func _process(delta: float) -> void:
 	if _gone_t > 0.0:
 		return
 	_gone_t = 0.5
+	var _pt := Sim.prof_at()
 	_fall_with_buildings()
 	_fall_crane(get_tree().current_scene)
 	_fall_props()
@@ -879,6 +880,7 @@ func _process(delta: float) -> void:
 				Obstacles.remove(int(bid))
 			(h[6] as Node).queue_free()
 		_hollowed.remove_at(i)
+	Sim.prof_end(&"town.tick", _pt)
 
 ## What is bolted to a building comes down with it. The scaffolding up a
 ## front and the ladders up a back wall were dressing laid against a building
@@ -1002,13 +1004,22 @@ func _take_apart(mi: MeshInstance3D, parts: Array, out: Vector3, cut: float, wor
 			_piece(world, mat, piece * Vector3(randf_range(0.9, 1.0), 1.0, 1.0),
 				Transform3D(xf.basis, wp), v, randf_range(1.0, 4.0))
 
-## One falling piece of something.
+## Pieces lying about or in the air, all towns together, past which a blast
+## throws no more: a block coming down a storey at a time threw a thousand,
+## each falling and asking what was under it every tick -- a tenth of a second
+## of every frame while they came down.
+const PIECE_BUDGET := 450
+
+## One falling piece of something: the one box, as `Effects.chunk` draws its
+## pieces, rather than a mesh built and sent to the card for each.
 func _piece(world: Node, mat: Material, size: Vector3, at: Transform3D, vel: Vector3,
 		spin: float) -> void:
-	var st := MeshKit.begin()
-	MeshKit.box(st, size, Vector3.ZERO)
+	if world == null or world.get_tree().get_node_count_in_group("wreckage") >= PIECE_BUDGET:
+		return
 	var d := Effects.Debris.new()
-	var m := MeshKit.mi(MeshKit.finish(st, mat), "Bit")
+	var m := MeshKit.mi(Effects.unit_box(), "Bit")
+	m.material_override = mat
+	m.scale = size
 	if size.x < 0.2 and size.z < 0.2:
 		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	d.add_child(m)
@@ -1052,6 +1063,7 @@ static func rig_blast(at: Vector3, r: float) -> void:
 ## A blast against the town's buildings: every bay of wall it reaches goes
 ## (`BuildingShell.blast`). For rockets, grenades and shells as much as bombs.
 static func facade_blast(at: Vector3, r: float) -> int:
+	var _pf := Sim.prof_at()
 	var n := 0
 	for t in live:
 		if not is_instance_valid(t) \
@@ -1063,6 +1075,7 @@ static func facade_blast(at: Vector3, r: float) -> int:
 				if Vector2(at.x - c.x, at.z - c.z).length() > 30.0 + r:
 					continue
 				n += (h[6] as BuildingShell).blast(at, r)
+	Sim.prof_end(&"town.facade", _pf)
 	return n
 
 ## Is any part of structure `id` within `r` of `p`.
