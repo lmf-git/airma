@@ -1717,11 +1717,17 @@ func is_alive() -> bool:
 ## at the ankles.
 func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
 	var r: Vector2 = Firearm.prone_hit(global_position, yaw, from, to) if prone \
-		else Firearm.body_hit(global_position, crouching, from, to)
+		else (body.bullet_hit(from, to) if is_instance_valid(body)
+		else Firearm.body_hit(global_position, crouching, from, to))
 	if r.x > 0.0:
-		_last_head = r.x > 1.5
+		_last_head = r.x > 2.0
 		_last_low = r.x < 0.9
+		_shot_now = true
 	return r
+
+## As `Soldier`: the next damage is a round's, and he falls whole from it.
+var _shot_now := false
+var _last_shot := false
 
 ## What the last thing to hit him was, for what is left of him afterwards.
 var _last_amount := 0.0
@@ -1735,6 +1741,8 @@ func take_hit(amount: float, from: Node = null) -> void:
 	if dead or sheltered:
 		return
 	last_cause = KillFeed.weapon_of(from)
+	_last_shot = _shot_now
+	_shot_now = false
 	amount = _through_armour(amount)
 	health -= amount
 	_last_amount = amount
@@ -1759,7 +1767,7 @@ func _go_ragdoll(v: Vector3) -> void:
 	if is_instance_valid(last_attacker) and last_attacker is Node3D and last_attacker != self:
 		from_dir = (global_position - (last_attacker as Node3D).global_position).normalized()
 	Ragdoll.fall(get_parent(), global_transform, Vector3(v.x, 0.0, v.z), Pilot.SUIT, Pilot.HELMET,
-		_last_amount, _last_head, _last_low, from_dir, 26.0)
+		_last_amount, _last_head, _last_low, from_dir, 26.0, body, _last_shot)
 	body.visible = false
 	# and he sees it: the view goes out over the shoulder as he goes down
 	third = true

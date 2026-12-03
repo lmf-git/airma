@@ -126,9 +126,11 @@ func _ready() -> void:
 	_veh_head.add_theme_font_size_override("font_size", 14)
 	_veh_head.add_theme_color_override("font_color", Color(0.62, 0.92, 1.0))
 	inner.add_child(_veh_head)
-	var frow := HBoxContainer.new()
+	# wraps: ten tabs in a row were wider than the panel behind them
+	var frow := HFlowContainer.new()
 	_frow = frow
-	frow.add_theme_constant_override("separation", 6)
+	frow.add_theme_constant_override("h_separation", 6)
+	frow.add_theme_constant_override("v_separation", 6)
 	inner.add_child(frow)
 	var facs := [["", "ALL"], ["ground", "GROUND"], ["sea", "NAVAL"]]
 	for f in JetSpec.FACTIONS:
@@ -172,6 +174,7 @@ func _ready() -> void:
 
 	var mgrid := GridContainer.new()
 	mgrid.columns = 6
+	_mgrid = mgrid
 	mgrid.add_theme_constant_override("h_separation", 8)
 	mgrid.add_theme_constant_override("v_separation", 6)
 	_mode_box.add_child(mgrid)
@@ -185,8 +188,9 @@ func _ready() -> void:
 		mb.pressed.connect(_select_mission.bind(m[0]))
 		mrow.add_child(mb)
 		_mission_btns[m[0]] = mb
-	var wrow := HBoxContainer.new()
-	wrow.add_theme_constant_override("separation", 8)
+	var wrow := HFlowContainer.new()
+	wrow.add_theme_constant_override("h_separation", 8)
+	wrow.add_theme_constant_override("v_separation", 6)
 	right.add_child(wrow)
 	var wl := Label.new()
 	wl.text = "WEATHER "
@@ -324,7 +328,11 @@ func _ready() -> void:
 	_net_status.add_theme_font_size_override("font_size", 16)
 	_net_status.add_theme_color_override("font_color", Color(0.62, 0.95, 0.75))
 	_net_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_net_status.custom_minimum_size = Vector2(520, 0)
+	# the rest of the row, wrapping inside it: five hundred and twenty pixels
+	# of its own made the row wider than the panel, and everything else on
+	# the panel -- the tabs, the weather -- was laid out to that width
+	_net_status.custom_minimum_size = Vector2(160, 0)
+	_net_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	net_row.add_child(_net_status)
 	# Which side, in a mode that has them, for everyone in a session -- the
 	# host too. Everyone used to be on the host's side whatever the mode.
@@ -377,6 +385,8 @@ func _ready() -> void:
 	_select(jet_id)
 	_select_mission(mission_id)
 	_select_weather(Sim.weather)
+	# again now there is something to fit: the first was before the grids
+	_fit()
 
 func _select_faction(f: String) -> void:
 	faction = f
@@ -521,7 +531,8 @@ var _cqb_row: HBoxContainer
 var _cqb_town: OptionButton
 var _mode_box: VBoxContainer
 var _veh_head: Label
-var _frow: HBoxContainer
+var _frow: HFlowContainer
+var _mgrid: GridContainer
 
 ## What a mode lets you bring: "air" is the hangar as it always was, "ground"
 ## is wheels and tracks, "any" is all of it, "none" is your own two feet.
@@ -630,10 +641,24 @@ func _fill_cqb_towns() -> void:
 		if _cqb_town.get_item_id(i) == CqbMatch.town:
 			_cqb_town.select(i)
 
+## Where the panel ends, for what is drawn beside it: the planet behind the
+## hangar is centred in the rest of the screen (`SatView`), and so is the
+## turntable (`PreviewStage`).
+static var panel_right := 760.0
+
 func _fit() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var vs := get_viewport_rect().size
-	var panel_w := maxf(vs.x * 0.56, 620.0)
+	# Half the screen, and everything on the panel laid out to fit inside it.
+	# The grids kept six columns whatever the width, and the row of tabs ran
+	# on past the panel's edge and over the planet beside it.
+	var panel_w := clampf(vs.x * 0.52, minf(620.0, vs.x), maxf(vs.x - 260.0, 620.0))
+	var avail: float = panel_w - 60.0 - 34.0 - 14.0
+	if _grid:
+		_grid.columns = clampi(int((avail + 6.0) / 158.0), 2, 6)
+	if _mgrid:
+		_mgrid.columns = clampi(int((avail + 8.0) / 112.0), 2, 6)
+	panel_right = panel_w
 	if _panel:
 		_panel.offset_right = panel_w
 	if _root:
@@ -704,6 +729,7 @@ func _select(id: String) -> void:
 		]
 		for r in vrows:
 			_stats.add_child(_stat_row(str(r[0]), float(r[1]), str(r[2])))
+		_vehicle_loadout(id.substr(4))
 		jet_changed.emit(id)
 		return
 	if id.begins_with("sea:"):
@@ -735,7 +761,109 @@ func _select(id: String) -> void:
 	]
 	for r in rows:
 		_stats.add_child(_stat_row(String(r[0]), float(r[1]), str(r[2])))
+	_jet_loadout(id)
 	jet_changed.emit(id)
+
+# ---------------------------------------------------------------- loadout
+## A heading in the stats column.
+func _loadout_head(t: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	var l := Label.new()
+	l.text = t
+	l.add_theme_font_size_override("font_size", 13)
+	l.add_theme_color_override("font_color", Color(0.55, 1.0, 0.75))
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(l)
+	_stats.add_child(HSeparator.new())
+	_stats.add_child(row)
+	return row
+
+## Every station on the aircraft, and what is on it: any of them can carry
+## something else it has the room and the lift for, or nothing (`Loadout`).
+func _jet_loadout(id: String) -> void:
+	var sts: Array = Loadout.stations(id)
+	if sts.is_empty():
+		return
+	var head := _loadout_head("LOADOUT")
+	var reset := Button.new()
+	reset.text = "DEFAULT"
+	reset.add_theme_font_size_override("font_size", 11)
+	reset.pressed.connect(func() -> void:
+		Loadout.reset_jet(id)
+		_select(id))
+	head.add_child(reset)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, mini(sts.size(), 6) * 30)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_stats.add_child(scroll)
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 2)
+	scroll.add_child(list)
+	var now: Array = Loadout.jet(id)
+	for i in sts.size():
+		var row := HBoxContainer.new()
+		var l := Label.new()
+		l.text = "%d  %s" % [i + 1, "bay" if String(sts[i][1]) == "internal" else "pylon"]
+		l.custom_minimum_size = Vector2(70, 0)
+		l.add_theme_font_size_override("font_size", 12)
+		l.add_theme_color_override("font_color", Color(0.7, 0.78, 0.86))
+		row.add_child(l)
+		var pick := OptionButton.new()
+		pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pick.add_theme_font_size_override("font_size", 12)
+		var opts: Array = Loadout.options(id, i)
+		for k in opts.size():
+			pick.add_item(Loadout.label(String(opts[k])), k)
+			if String(opts[k]) == String(now[i]):
+				pick.select(k)
+		var st_i: int = i
+		pick.item_selected.connect(func(k: int) -> void:
+			Loadout.set_station(id, st_i, String(opts[k]))
+			jet_changed.emit(id))
+		row.add_child(pick)
+		list.add_child(row)
+
+## A launcher vehicle: how many rounds it goes out with.
+func _vehicle_loadout(kind: String) -> void:
+	var vr: Array = Loadout.vehicle_rounds(kind)
+	if vr.is_empty():
+		return
+	var kd: Dictionary = VehicleSpec.KINDS[kind]
+	var what: String = String(WeaponSpec.get_spec(String(kd.get("missile" if String(vr[0]) == "rounds"
+		else "sam_missile", ""))).get("name", "rounds"))
+	_loadout_head("LOADOUT")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	var l := Label.new()
+	l.text = what
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.add_theme_font_size_override("font_size", 12)
+	l.add_theme_color_override("font_color", Color(0.7, 0.78, 0.86))
+	row.add_child(l)
+	var count := Label.new()
+	count.custom_minimum_size = Vector2(28, 0)
+	count.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	count.text = str(Loadout.vehicle(kind))
+	for d in [-1, 1]:
+		var b := Button.new()
+		b.text = "-" if d < 0 else "+"
+		b.custom_minimum_size = Vector2(28, 0)
+		var step: int = d
+		b.pressed.connect(func() -> void:
+			Loadout.set_vehicle(kind, Loadout.vehicle(kind) + step)
+			count.text = str(Loadout.vehicle(kind)))
+		if d < 0:
+			row.add_child(b)
+			row.add_child(count)
+		else:
+			row.add_child(b)
+	_stats.add_child(row)
+	var hint := Label.new()
+	hint.text = "none to %d (it comes with %d)" % [int(vr[1]) * 2, int(vr[1])]
+	hint.add_theme_font_size_override("font_size", 11)
+	hint.add_theme_color_override("font_color", Color(0.5, 0.56, 0.62))
+	_stats.add_child(hint)
 
 ## What each ground vehicle class is called on its card and in the stats page.
 const VCLASS_NAMES := {

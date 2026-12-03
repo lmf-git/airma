@@ -484,6 +484,7 @@ func setup_cqb(kind := "cqb", scripted := false) -> void:
 		var start: Vector3 = _cqb_vehicle_spot(c3, 0)
 		world.cqb_parked_at.append(start)
 		var mine := world._spawn_tank(start, 0.0, 0, world._drive_kind)
+		mine.apply_loadout()
 		mine.died.connect(_on_cqb_vehicle_down)
 		world._drive_kind = ""
 		world.crew.enter_tank(mine)
@@ -723,6 +724,7 @@ func _on_cqb_deploy(what: String) -> void:
 		world.cqb.set_away(false)
 		world.cqb.set_player(null)
 		var mine := world._spawn_tank(at, 0.0, 0, what.substr(4))
+		mine.apply_loadout()
 		mine.died.connect(_on_cqb_vehicle_down)
 		world.crew.enter_tank(mine)
 		Sim.report("you are crewing the %s — U to get out and go on foot" % mine.display_name(),

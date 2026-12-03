@@ -185,6 +185,17 @@ func _plan_wheels() -> void:
 		_w_steer[i] = 1 if bool(w.get("steer", false)) else 0
 		_w_comp[i] = 0.0
 
+## The player's own: as many rounds on it as were chosen in the hangar
+## (`Loadout`), rather than what it comes with.
+func apply_loadout() -> void:
+	var vr: Array = Loadout.vehicle_rounds(kind)
+	if vr.is_empty():
+		return
+	if String(vr[0]) == "rounds":
+		rounds_left = Loadout.vehicle(kind)
+	else:
+		sam_left = Loadout.vehicle(kind)
+
 func setup(t := 0, k := "m1a2") -> void:
 	team = t
 	kind = k if VehicleSpec.KINDS.has(k) else "m1a2"

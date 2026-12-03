@@ -370,25 +370,113 @@ static func bullet(world: Node, pos: Vector3, vel: Vector3, owner: Node, dmg: fl
 	return t
 
 ## Where a round went in: a chip of dust, a spark, and the sound of it.
-static func bullet_impact(world: Node, pos: Vector3, hard: bool) -> void:
+## A round landing: a spray of grit and a little dust off the surface, the
+## sound of it, and a hole left in what it hit. `dir` is the way the round was
+## going, `normal` the face it hit (zero when nobody knows: the hole then faces
+## back along the round), `on` whatever it hit that moves, to carry the hole.
+## It was a glowing ball that swelled -- drawn the way a burst is, only small --
+## so every round that landed read as a little explosive going off.
+static func bullet_impact(world: Node, pos: Vector3, hard: bool, dir := Vector3.ZERO,
+		normal := Vector3.ZERO, on: Node3D = null) -> void:
 	if world == null or not world.is_inside_tree():
 		return
-	var e := Boom.new()
-	# A puff of dust or grit, not a flash. Drawn as every burst is -- a
-	# glowing ball that swells -- each round that landed read as a small
-	# explosive going off.
-	e.radius = 0.07 if hard else 0.11
-	e.tint = Color(0.70, 0.67, 0.61) if hard else Color(0.50, 0.43, 0.34)
-	e.smoke = false
-	e.lit = false
-	e.dusty = true
-	e.life_max = 0.22
-	world.add_child(e)
-	e.global_position = pos
+	var n: Vector3 = normal
+	if n == Vector3.ZERO:
+		n = -dir if dir != Vector3.ZERO else Vector3.UP
+	n = n.normalized()
+	var g := Grit.new()
+	g.normal = n
+	g.dir = dir.normalized() if dir != Vector3.ZERO else -n
+	g.hard = hard
+	world.add_child(g)
+	g.global_position = pos + n * 0.01
+	if dir != Vector3.ZERO or normal != Vector3.ZERO:
+		bullet_hole(world, pos, n, hard, on)
 	if randf() < 0.6:
 		Sfx.play_at(world, "ricochet" if (hard and randf() < 0.3) else
 			("impact_hard" if hard else "impact_soft"), pos, -9.0,
 			randf_range(0.85, 1.25), 90.0)
+
+## The holes rounds have left, oldest first; never more than `HOLES`.
+const HOLES := 300
+static var _holes: Array = []
+static var _hole_tex: ImageTexture = null
+static var _dirt_tex: ImageTexture = null
+
+## A hole in a surface at `pos`, facing out along `n`.
+static func bullet_hole(world: Node, pos: Vector3, n: Vector3, hard: bool, on: Node3D = null) -> void:
+	while _holes.size() >= HOLES:
+		var old: Variant = _holes.pop_front()
+		if is_instance_valid(old):
+			(old as Node).queue_free()
+	var d := Decal.new()
+	d.texture_albedo = _hole_texture(hard)
+	var s: float = randf_range(0.045, 0.06) if hard else randf_range(0.07, 0.1)
+	d.size = Vector3(s, 0.24, s)
+	d.upper_fade = 0.25
+	d.lower_fade = 0.25
+	d.normal_fade = 0.35
+	d.distance_fade_enabled = true
+	d.distance_fade_begin = 40.0
+	d.distance_fade_length = 15.0
+	d.add_to_group("bullet_hole")
+	var parent: Node = on if is_instance_valid(on) else world
+	parent.add_child(d)
+	# a decal throws its picture down its own -Y: down onto the face
+	var up: Vector3 = n.normalized()
+	var side: Vector3 = up.cross(Vector3.UP if absf(up.y) < 0.95 else Vector3.RIGHT).normalized()
+	var b := Basis(side, up, side.cross(up)).rotated(up, randf() * TAU)
+	d.global_transform = Transform3D(b, pos)
+	_holes.append(d)
+
+## A hole: a dark middle, a ragged grey ring round it. In earth it is a
+## scuff of darker ground rather than a hole.
+static func _hole_texture(hard: bool) -> ImageTexture:
+	if hard and _hole_tex != null:
+		return _hole_tex
+	if not hard and _dirt_tex != null:
+		return _dirt_tex
+	var sz := 64
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 17 if hard else 23
+	var jag: Array = []
+	for k in 16:
+		jag.append(rng.randf_range(0.85, 1.15))
+	for y in sz:
+		for x in sz:
+			var u: float = (float(x) + 0.5) / float(sz) * 2.0 - 1.0
+			var v: float = (float(y) + 0.5) / float(sz) * 2.0 - 1.0
+			var r: float = sqrt(u * u + v * v)
+			var a: float = atan2(v, u)
+			var j: float = float(jag[int((a + PI) / TAU * 16.0) % 16])
+			var rr: float = r / j
+			var c: Color
+			if hard:
+				if rr < 0.32:
+					c = Color(0.03, 0.03, 0.03, 1.0)
+				elif rr < 0.62:
+					var t: float = (rr - 0.32) / 0.30
+					c = Color(0.28, 0.27, 0.25, lerpf(0.95, 0.0, t))
+				else:
+					c = Color(0, 0, 0, 0)
+			else:
+				c = Color(0.10, 0.08, 0.06, clampf(1.0 - rr * 1.3, 0.0, 0.85))
+			img.set_pixel(x, y, c)
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	if hard:
+		_hole_tex = tex
+	else:
+		_dirt_tex = tex
+	return tex
+
+## The chart has moved: the holes stay where they were drawn, so they go.
+static func clear_holes() -> void:
+	for h in _holes:
+		if is_instance_valid(h):
+			(h as Node).queue_free()
+	_holes.clear()
 
 ## One cube a metre a side, scaled to whatever piece is wanted, and one
 ## material per colour. Every piece of a man used to be a mesh and a material
@@ -439,6 +527,91 @@ static func chunk(world: Node, at: Vector3, vel: Vector3, size: Vector3, col: Co
 	world.add_child(d)
 	d.global_position = at
 	return d
+
+## A spent case thrown out of a weapon's ejection port: a little brass (or a
+## shotgun's red hull) that tumbles away to the right, bounces and lies a few
+## seconds. Thrown only near the camera and never more than `CASE_BUDGET` at
+## once: an AI squad on full auto is a lot of brass. `frame` is the interior
+## he is standing in (a hold, a cabin), if any: the case is thrown in its
+## frame and lands on its floors. `floor_fn` is anything else he stands on the
+## ground does not know about (a stair truck): world point -> floor y or NAN.
+const CASE_BUDGET := 64
+static var _cases_live := 0
+static var _case_mats := {}
+
+static func casing(world: Node, at: Vector3, vel: Vector3, basis: Basis, size: Vector3,
+		col: Color, frame: Node3D = null, floor_fn := Callable()) -> void:
+	if world == null or not world.is_inside_tree() or _cases_live >= CASE_BUDGET:
+		return
+	var d := Case.new()
+	var bit := MeshKit.mi(unit_box(), "Case")
+	if not _case_mats.has(col):
+		var m := bit_mat(col)
+		m.metallic = 0.8
+		m.roughness = 0.35
+		_case_mats[col] = m
+	bit.material_override = _case_mats[col]
+	bit.scale = size
+	bit.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	d.add_child(bit)
+	d.spin = Vector3(randf_range(-30, 30), randf_range(-14, 14), randf_range(-30, 30))
+	d.rest = maxf(size.x, size.y) * 0.5
+	d.life = randf_range(3.5, 5.0)
+	d.floor_fn = floor_fn
+	_cases_live += 1
+	d.tree_exited.connect(func() -> void: _cases_live -= 1)
+	if is_instance_valid(frame) and frame.has_meta("walk"):
+		# in the interior's own frame, so it stays in the hold whatever the
+		# aircraft does, and lands on its floor rather than the ground below
+		var inv := frame.global_transform.affine_inverse()
+		d.frame = frame
+		d.vel = inv.basis * vel
+		frame.add_child(d)
+		d.transform = Transform3D(inv.basis * basis.orthonormalized(), inv * at)
+		d.floor_low = d.position.y - 2.0
+		d.orthonormal()
+	else:
+		d.vel = vel
+		world.add_child(d)
+		d.global_transform = Transform3D(basis.orthonormalized(), at)
+
+## The nearest point over any of an interior's floors to `lp` (same height),
+## in its frame; `lp` itself where there are none.
+static func onto_frame_floor(frame: Node3D, lp: Vector3) -> Vector3:
+	var best := lp
+	var bd := INF
+	for zd in frame.get_meta("walk", []):
+		var z: Dictionary = zd
+		var q := Vector3(clampf(lp.x, float(z["x0"]) + 0.02, float(z["x1"]) - 0.02), lp.y,
+			clampf(lp.z, float(z["z0"]) + 0.02, float(z["z1"]) - 0.02))
+		var d: float = q.distance_squared_to(lp)
+		if d < bd:
+			bd = d
+			best = q
+	return best
+
+## The floor of an interior (`frame` meta "walk": boxes in x and z, height
+## running y0 at z0 to y1 at z1) under a point in its frame, at or below `y`:
+## -INF where there is none.
+static func frame_floor(frame: Node3D, lp: Vector3, y: float) -> float:
+	var best := -INF
+	for zd in frame.get_meta("walk", []):
+		var z: Dictionary = zd
+		if lp.x < float(z["x0"]) or lp.x > float(z["x1"]) or lp.z < float(z["z0"]) or lp.z > float(z["z1"]):
+			continue
+		var span: float = maxf(float(z["z1"]) - float(z["z0"]), 0.001)
+		var f: float = lerpf(float(z["y0"]), float(z["y1"]), (lp.z - float(z["z0"])) / span)
+		if f <= y + 0.02:
+			best = maxf(best, f)
+	# and the tops of whatever stands on the floor (crates, consoles)
+	for sd in frame.get_meta("solid", []):
+		var c: Vector3 = sd[0]
+		var sz: Vector3 = sd[1]
+		if absf(lp.x - c.x) < sz.x * 0.5 and absf(lp.z - c.z) < sz.z * 0.5:
+			var top: float = c.y + sz.y * 0.5
+			if top <= y + 0.02:
+				best = maxf(best, top)
+	return best
 
 static var _pools := 0
 const POOL_BUDGET := 48
@@ -666,6 +839,8 @@ static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
 		flatten := true) -> void:
 	TownSet.glass_blast(pos, radius * 3.0)
+	TownSet.rig_blast(pos, maxf(radius * 0.8, 2.0))
+	TownSet.facade_blast(pos, radius * 0.75)
 	_blast_infantry(world, pos, maxf(radius * 0.8, 5.0))
 	# anything standing inside the blast comes down
 	if flatten and Scenery.current != null and is_instance_valid(Scenery.current) and radius > 5.0:
@@ -703,6 +878,8 @@ static func he_impact(world: Node, pos: Vector3, scale := 1.0, dmg := 0.0,
 	if world == null or not is_instance_valid(world):
 		return
 	TownSet.glass_blast(pos, 6.0 * scale)
+	TownSet.rig_blast(pos, 1.2 * scale)
+	TownSet.facade_blast(pos, 1.1 * scale)
 	_blast_infantry(world, pos, 3.2 * scale)
 	if dmg > 0.0 and world.is_inside_tree():
 		var rv: float = 2.4 * scale
@@ -1209,6 +1386,22 @@ class Boom extends Node3D:
 ## falls for ever. Measured: 640 m below the airfield and still accelerating.
 ## This does the same job the honest way: ballistic, bounces once or twice, and
 ## comes to rest on the surface it was thrown onto.
+## Every piece of debris at rest inside the box `half` (x, z) about `xf`, at or
+## above `above` there (in its frame), falls again: whatever floor it was lying
+## on -- a storey that has come down, a slab that has gone -- is not there.
+## Left asleep, the pieces stayed where the floor had been, in the air.
+static func wake_debris(xf: Transform3D, half: Vector2, above: float) -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		return
+	var inv: Transform3D = xf.affine_inverse()
+	for n in tree.get_nodes_in_group("wreckage"):
+		if not (n is Debris):
+			continue
+		var lp: Vector3 = inv * (n as Node3D).global_position
+		if absf(lp.x) <= half.x + 1.5 and absf(lp.z) <= half.y + 1.5 and lp.y >= above:
+			(n as Debris).wake()
+
 class Debris extends Node3D:
 	var vel := Vector3.ZERO
 	var spin := Vector3.ZERO
@@ -1216,6 +1409,11 @@ class Debris extends Node3D:
 	var rest_offset := 0.3        # how far the centre sits above the ground
 	var life := 90.0
 	var floats := false           # settles on the sea instead of the seabed
+	## A long piece -- a pole, a plank, a length of girder -- of this size in
+	## its own frame: when it comes down it lies along the ground on its broad
+	## side, not at whatever angle it was turning through. A scaffold pole left
+	## standing on its end in the rubble read as the scaffold still being up.
+	var lie := Vector3.ZERO
 	var _still := 0.0
 
 	func _ready() -> void:
@@ -1225,6 +1423,41 @@ class Debris extends Node3D:
 
 	func at_rest() -> bool:
 		return _still > 0.4
+
+	## What it was lying on has gone: it falls again from where it lay.
+	func wake() -> void:
+		if not at_rest():
+			return
+		_still = 0.0
+		vel = Vector3(randf_range(-0.3, 0.3), 0.0, randf_range(-0.3, 0.3))
+		set_physics_process(true)
+
+	## Along the ground: its longest side kept pointing the way it was
+	## (flattened onto the level), its thinnest side up, sitting on `ground`.
+	func _lie_down(ground: float) -> void:
+		var b: Basis = global_transform.basis.orthonormalized()
+		var sz: Array = [lie.x, lie.y, lie.z]
+		var long_i := 0
+		for i in 3:
+			if float(sz[i]) > float(sz[long_i]):
+				long_i = i
+		var a: int = (long_i + 1) % 3
+		var c: int = (long_i + 2) % 3
+		var up_i: int = a if float(sz[a]) <= float(sz[c]) else c
+		var flat: Vector3 = b[long_i]
+		flat.y = 0.0
+		if flat.length() < 1e-3:
+			flat = Vector3(randf_range(-1, 1), 0.0, randf_range(-1, 1))
+		flat = flat.normalized()
+		var cols: Array = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+		cols[long_i] = flat
+		cols[up_i] = Vector3.UP
+		var other: int = 3 - long_i - up_i
+		# a right-handed frame whichever two of the axes those are
+		cols[other] = (cols[(other + 1) % 3] as Vector3).cross(cols[(other + 2) % 3])
+		var lb := Basis(cols[0], cols[1], cols[2])
+		global_transform = Transform3D(lb, Vector3(global_position.x,
+			ground + float(sz[up_i]) * 0.5, global_position.z))
 
 	func _physics_process(delta: float) -> void:
 		var _pd := Sim.prof_at()
@@ -1260,8 +1493,144 @@ class Debris extends Node3D:
 				vel = Vector3.ZERO
 				spin = Vector3.ZERO
 				_still = 1.0
+				if lie != Vector3.ZERO:
+					_lie_down(floor_y - rest_offset)
 				# Nothing moves it again once it is down, so stop asking. It
 				# was a call a tick for every piece on the ground for as long
 				# as it lay there -- forty seconds for what a shell leaves.
 				set_physics_process(false)
 				get_tree().create_timer(maxf(life, 0.05), false).timeout.connect(queue_free)
+
+# ---------------------------------------------------------------------------
+## A spent case (`Effects.casing`): thrown, a bounce or two, then lies until
+## it goes. In the world it lands on the ground, a roof or what `floor_fn`
+## says; inside an interior (`frame`) it is worked in that frame and lands on
+## its floors, kept off its sides.
+class Case extends Node3D:
+	var vel := Vector3.ZERO
+	var spin := Vector3.ZERO
+	var rest := 0.005
+	var life := 4.0
+	var frame: Node3D = null
+	var floor_fn := Callable()
+	## inside a frame with no floor under it: no lower than this
+	var floor_low := -INF
+
+	func orthonormal() -> void:
+		transform.basis = transform.basis.orthonormalized()
+
+	func _ready() -> void:
+		if frame == null:
+			top_level = true
+		reset_physics_interpolation()
+
+	func _physics_process(delta: float) -> void:
+		life -= delta
+		if life <= 0.0 or (frame != null and not is_instance_valid(frame)):
+			queue_free()
+			return
+		vel += Vector3.DOWN * 9.81 * delta
+		var p: Vector3 = position + vel * delta
+		var fl: float
+		if frame != null:
+			# the sides of the hold: off the edge of every floor is up the
+			# curve of the fuselage, and it comes back off that
+			if Effects.frame_floor(frame, p, position.y) == -INF:
+				var q: Vector3 = Effects.onto_frame_floor(frame, p)
+				if q != p:
+					for ax in [0, 2]:
+						if absf(q[ax] - p[ax]) > 1e-4:
+							vel[ax] = -vel[ax] * 0.3
+					p = q
+			fl = Effects.frame_floor(frame, p, position.y)
+			if fl == -INF:
+				fl = floor_low
+		else:
+			fl = maxf(Sim.height_at(p.x, p.z), Obstacles.floor_under(p.x, p.z, p.y + 0.3))
+			if floor_fn.is_valid():
+				var f2: float = floor_fn.call(p)
+				if not is_nan(f2) and f2 <= position.y + 0.05:
+					fl = maxf(fl, f2)
+		fl += rest
+		if p.y <= fl:
+			p.y = fl
+			if vel.y < -0.8:
+				vel.y = -vel.y * 0.35
+				vel.x *= 0.5
+				vel.z *= 0.5
+				spin *= 0.5
+			else:
+				# down: lying on its side, and nothing moves it again
+				vel = Vector3.ZERO
+				position = p
+				var b: Basis = transform.basis.orthonormalized()
+				var along: Vector3 = Vector3(b.z.x, 0.0, b.z.z)
+				if along.length() < 1e-3:
+					along = Vector3.FORWARD
+				transform.basis = Basis.looking_at(along.normalized(), Vector3.UP)
+				set_physics_process(false)
+				get_tree().create_timer(maxf(life, 0.05), false).timeout.connect(queue_free)
+				return
+		position = p
+		rotation += spin * delta
+
+# ---------------------------------------------------------------------------
+## What comes off a surface a round has hit: a few chips of it thrown back off
+## the face, and a little dust that hangs and thins. Nothing glows.
+class Grit extends Node3D:
+	var normal := Vector3.UP
+	var dir := Vector3.FORWARD
+	var hard := true
+	var _t := 0.0
+	var _chips: Array = []
+	var _vel: Array = []
+	var _puff: Sprite3D
+	const LIFE := 0.45
+	static var _mats := {}
+
+	func _ready() -> void:
+		top_level = true
+		var col: Color = Color(0.62, 0.60, 0.56) if hard else Color(0.36, 0.30, 0.22)
+		if not _mats.has(hard):
+			_mats[hard] = Effects.bit_mat(col)
+		# off the face the way the round glanced, spread about it
+		var out: Vector3 = (dir - 2.0 * dir.dot(normal) * normal).normalized()
+		out = (out + normal * 0.8).normalized()
+		for i in (4 if hard else 5):
+			var mi := MeshInstance3D.new()
+			mi.mesh = Effects.unit_box()
+			mi.material_override = _mats[hard]
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var sz: float = randf_range(0.008, 0.02) if hard else randf_range(0.012, 0.03)
+			mi.scale = Vector3(sz, sz, sz)
+			add_child(mi)
+			_chips.append(mi)
+			var spread := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * 0.6
+			_vel.append((out + spread).normalized() * randf_range(2.0, 5.0)
+				+ (Vector3.UP * randf_range(0.5, 2.0) if not hard else Vector3.ZERO))
+		_puff = Sprite3D.new()
+		_puff.texture = Effects.puff_texture()
+		_puff.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_puff.shaded = false
+		_puff.transparent = true
+		_puff.no_depth_test = false
+		_puff.pixel_size = 0.0025 if hard else 0.0035
+		_puff.modulate = Color(col.r * 1.1, col.g * 1.1, col.b * 1.1, 0.55)
+		_puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_puff)
+		_puff.position = normal * 0.06
+
+	func _process(delta: float) -> void:
+		_t += delta
+		if _t >= LIFE:
+			queue_free()
+			return
+		var k: float = _t / LIFE
+		for i in _chips.size():
+			var v: Vector3 = _vel[i]
+			v += Vector3.DOWN * 9.81 * delta
+			_vel[i] = v
+			(_chips[i] as Node3D).position += v * delta
+		_puff.position += normal * delta * 0.4
+		_puff.scale = Vector3.ONE * (0.6 + k * 1.4)
+		_puff.modulate.a = 0.55 * (1.0 - k)

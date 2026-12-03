@@ -206,9 +206,21 @@ func _run_range_cam(arg: String) -> void:
 	var t0 := Time.get_ticks_msec()
 	Firearm.fire(world, world.walker, 0, g, eye + d * 1.2, d, 0.0)
 	var shot_mid := false
+	var shot_early := false
 	while Time.get_ticks_msec() - t0 < 20000:
 		await world.get_tree().process_frame
 		var real: float = float(Time.get_ticks_msec() - t0) * 0.001
+		if not shot_early and real > 0.3:
+			# the start of the ride: from behind the round, looking where it goes
+			shot_early = true
+			var rd: Variant = world.cam.get("weapon_cam")
+			if rd != null and is_instance_valid(rd):
+				var rp: Vector3 = (rd as Node3D).get_global_transform_interpolated().origin
+				var back: Vector3 = (world.cam.global_position - rp).normalized()
+				var fly: Vector3 = ((rd as Tracer).vel as Vector3).normalized()
+				print("[rangecam] early: camera %.0f deg off straight behind the round" % rad_to_deg(back.angle_to(-fly)))
+			await RenderingServer.frame_post_draw
+			world.get_viewport().get_texture().get_image().save_png("%s/range_early_%s.png" % [dir, kit])
 		if not shot_mid and real > 1.5:
 			shot_mid = true
 			await RenderingServer.frame_post_draw

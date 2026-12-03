@@ -309,11 +309,12 @@ func rechart() -> void:
 	# rather than carried, with the box it stands for.
 	for r in get_tree().get_nodes_in_group("rubble"):
 		(r as Node).call("clear_now")
+	# and the bullet holes, which are drawn where they were made
+	Effects.clear_holes()
 	# and those not built yet, the same
 	for h in _heaps_due:
-		var rid: int = Obstacles.rubble_of(int(h[2])) if int(h[2]) >= 0 else -1
-		if rid >= 0:
-			Obstacles.remove(rid)
+		if int(h[2]) >= 0:
+			Obstacles.clear_rubble(int(h[2]))
 	_heaps_due.clear()
 	for entry in _laid:
 		var n3: Node3D = entry[0]
@@ -818,6 +819,11 @@ func _fell(pos_in: Vector3, radius: float, boxed_only: bool) -> int:
 			# and it stood there for the rest of the session.
 			var mmi: MultiMeshInstance3D = b["mmi"]
 			var drawn: Transform3D = mmi.global_transform * mmi.multimesh.get_instance_transform(i)
+			# put away and drawn storey by storey instead (`hide_block`): the
+			# heap is the size of the block as it was built
+			if drawn.basis.get_scale().y < 0.01:
+				var entry: Variant = _each.get(mmi)
+				drawn = mmi.global_transform * (_carried(entry[1], t) if entry != null else t)
 			var size: Vector3 = mmi.multimesh.mesh.get_aabb().size * drawn.basis.get_scale()
 			# Brought down when the shock front gets there, nearest first, and a
 			# few a frame (`_process`): a strategic strike levelled the whole
@@ -1006,6 +1012,17 @@ func raise_block(at: Vector3, dy: float) -> int:
 	var cut := Basis(t.basis.x, t.basis.y * ((h - dy) / h), t.basis.z)
 	_redraw(b["mmi"], found[1], Transform3D(cut, t.origin + Vector3(0, dy, 0)))
 	return int(b["town_kind"])
+
+## Stop drawing the town block at `at`: something else is drawn in its place
+## (`BuildingShell`, the block taken apart storey by storey). The record of
+## where it stands does not change, so a bomb still brings it down to a heap.
+func hide_block(at: Vector3) -> void:
+	var found := _block_at(at)
+	if found.is_empty():
+		return
+	var t: Transform3D = (found[0]["xforms"] as Array)[found[1]]
+	_redraw(found[0]["mmi"], found[1],
+		Transform3D(t.basis.scaled(Vector3.ONE * 0.001), t.origin - Vector3(0, 60.0, 0)))
 
 ## ...and stand it back on the ground.
 func lower_block(at: Vector3) -> void:
@@ -2253,8 +2270,6 @@ class Rubble extends Node3D:
 
 	func clear_now() -> void:
 		if _oid >= 0:
-			var rid: int = Obstacles.rubble_of(_oid)
-			if rid >= 0:
-				Obstacles.remove(rid)
+			Obstacles.clear_rubble(_oid)
 			_oid = -1
 		queue_free()

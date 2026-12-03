@@ -32,6 +32,33 @@ func parse_arg(a: String) -> bool:
 		_wreck_test = true
 	elif a == "--mortartest":
 		_mortar_test = true
+	elif a == "--rigtest":
+		_rig_test = true
+	elif a == "--facadetest":
+		_facade_test = true
+	elif a == "--holetest":
+		_hole_test = true
+	elif a == "--dolltest":
+		_doll_test = true
+	elif a == "--hitboxtest":
+		_hitbox_test = true
+	elif a.begins_with("--dollshot="):
+		_doll_test = true
+		_rig_shot = a.substr(11)
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--holeshot="):
+		_hole_test = true
+		_rig_shot = a.substr(11)
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--facadeshot="):
+		_facade_test = true
+		_rig_shot = a.substr(13)
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--rigshot="):
+		# windowed: also photograph the scaffold and the crane before and after
+		_rig_test = true
+		_rig_shot = a.substr(10)
+		world.street_fight.skip_deploy = true
 	elif a == "--resttest":
 		_rest_test = true
 	elif a == "--slowtest":
@@ -1571,6 +1598,376 @@ func _run_rest_test() -> void:
 	world.get_tree().quit()
 #endregion
 
+#region --rigtest
+## Scaffolding and the crane brought down by rockets, into pieces that lie
+## flat. A rocket-sized blast at a scaffold pole; then rockets at the crane's
+## mast until it falls (it should take three, not one).
+## --preset=cqb:foot --rigtest
+var _rig_test := false
+var _rig_shot := ""
+
+## A photograph of `at` from `eye`, into the --rigshot directory.
+func _rig_photo(eye: Vector3, at: Vector3, name: String) -> void:
+	if _rig_shot == "":
+		return
+	var cam := Camera3D.new()
+	world.add_child(cam)
+	cam.global_transform = Transform3D(Basis(), eye).looking_at(at, Vector3.UP)
+	cam.fov = 60.0
+	cam.current = true
+	for k in 6:
+		await RenderingServer.frame_post_draw
+	DirAccess.make_dir_recursive_absolute(_rig_shot)
+	world.get_viewport().get_texture().get_image().save_png(_rig_shot.path_join(name + ".png"))
+	cam.queue_free()
+
+func tick_rig_test() -> void:
+	if not _rig_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_rig_test = false
+	_run_rig_test()
+
+func _rocket_at(at: Vector3) -> void:
+	Effects.explosion(world, at, 4.6, false)
+	Effects.he_impact(world, at, 4.6 * 0.56)
+
+func _run_rig_test() -> void:
+	var bad: Array = []
+	var t: TownSet = null
+	for tt in TownSet.live:
+		if is_instance_valid(tt) and not (tt as TownSet).scaffolds.is_empty() \
+				and not (tt as TownSet).crane.is_empty():
+			t = tt
+			break
+	if t == null:
+		print("[rig] RESULT: SKIPPED -- no town here with both a scaffold and a crane")
+		world.get_tree().quit()
+		return
+	var sc: Array = t.scaffolds[0]
+	var sc_n: int = t.scaffolds.size()
+	var pole: Vector3 = Obstacles.centre_of(t._boxes[int(sc[8])])
+	var sc_eye: Vector3 = (sc[0] as Vector3) + (sc[3] as Vector3) * 16.0 + Vector3(0, 6.0, 0) \
+		+ (sc[1] as Vector3) * 6.0
+	await _rig_photo(sc_eye, (sc[0] as Vector3) + Vector3(0, 4.0, 0), "scaffold_before")
+	_rocket_at(Vector3(pole.x, (sc[0] as Vector3).y + 3.0, pole.z))
+	for k in Engine.physics_ticks_per_second:
+		await world.get_tree().physics_frame
+	print("[rig] scaffold after one rocket: %s" % ("DOWN" if t.scaffolds.size() < sc_n else "standing"))
+	if t.scaffolds.size() >= sc_n:
+		bad.append("a rocket at a scaffold pole left it standing")
+	var mast_id: int = int((t.crane["boxes"] as Array)[0])
+	var mc: Vector3 = Obstacles.centre_of(mast_id)
+	var foot: float = Sim.height_at(mc.x, mc.z)
+	var along: Vector3 = t.crane["along"]
+	var side := Vector3(-along.z, 0.0, along.x)
+	var cr_eye: Vector3 = Vector3(mc.x, foot, mc.z) - side * 45.0 + along * 10.0 + Vector3(0, 22.0, 0)
+	var cr_at: Vector3 = Vector3(mc.x, foot + 8.0, mc.z) + along * 14.0
+	await _rig_photo(cr_eye, cr_at + Vector3(0, 6.0, 0), "crane_before")
+	var rockets := 0
+	while not t.crane.is_empty() and rockets < 8:
+		_rocket_at(Vector3(mc.x + 1.3, foot + 8.0, mc.z))
+		rockets += 1
+		for k in Engine.physics_ticks_per_second:
+			await world.get_tree().physics_frame
+	print("[rig] crane: %s after %d rockets" % ["DOWN" if t.crane.is_empty() else "standing", rockets])
+	if not t.crane.is_empty():
+		bad.append("eight rockets at the mast and the crane stands")
+	elif rockets < 2:
+		bad.append("one rocket brought the crane down")
+	if not Obstacles.gone(mast_id):
+		bad.append("the mast is still in the field")
+	for k in Engine.physics_ticks_per_second * 8:
+		await world.get_tree().physics_frame
+	await _rig_photo(cr_eye, cr_at, "crane_after")
+	await _rig_photo(sc_eye, (sc[0] as Vector3) + Vector3(0, 1.0, 0), "scaffold_after")
+	var pieces := 0
+	var resting := 0
+	var upright := 0
+	var high := 0
+	for c in world.get_children():
+		if not (c is Effects.Debris) or (c as Effects.Debris).lie == Vector3.ZERO:
+			continue
+		var d: Effects.Debris = c
+		pieces += 1
+		if not d.at_rest():
+			continue
+		resting += 1
+		var b: Basis = d.global_transform.basis.orthonormalized()
+		var li := 0
+		for i in 3:
+			if d.lie[i] > d.lie[li]:
+				li = i
+		if d.lie[li] > 0.8 and absf(b[li].y) > 0.2:
+			upright += 1
+		var p: Vector3 = d.global_position
+		var fl: float = maxf(Sim.height_at(p.x, p.z), Obstacles.floor_under(p.x, p.z, p.y + 0.3))
+		if p.y - fl > 1.0:
+			high += 1
+	print("[rig] %d pieces, %d at rest, %d long ones not lying flat, %d resting in the air" % [
+		pieces, resting, upright, high])
+	if pieces < 30:
+		bad.append("only %d pieces came off" % pieces)
+	if upright > 0:
+		bad.append("%d long pieces standing up" % upright)
+	if resting < pieces * 0.8:
+		bad.append("most pieces still moving after eight seconds")
+	print("[rig] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region --facadetest
+## A town block knocked about by rockets: a hole in its front, a storey
+## brought down, then the rest, and what is left solid matching its heap.
+## --preset=cqb:foot --cqbtown=1 --facadetest (or --facadeshot=DIR, windowed)
+var _facade_test := false
+
+func tick_facade_test() -> void:
+	if not _facade_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_facade_test = false
+	_run_facade_test()
+
+func _run_facade_test() -> void:
+	var bad: Array = []
+	var shell: BuildingShell = null
+	var w: Vector3 = world.walker.global_position
+	var best := INF
+	for t in TownSet.live:
+		for h in (t as TownSet)._hollowed:
+			if (h as Array).size() < 7 or not is_instance_valid(h[6]):
+				continue
+			var sh: BuildingShell = h[6]
+			var tall: float = Obstacles.top_of(sh.block_id) - sh.frame.origin.y
+			var d: float = (h[3] as Vector3).distance_to(w)
+			if tall > 13.0 and d < best:
+				best = d
+				shell = sh
+	if shell == null:
+		print("[facade] RESULT: SKIPPED -- no opened building four storeys tall")
+		world.get_tree().quit()
+		return
+	var fr: Transform3D = shell.frame
+	var hv: Vector2 = shell.half
+	var all_boxes: Array = []
+	var top0: float = Obstacles.top_of(shell.block_id)
+	var tall0: float = top0 - fr.origin.y
+	print("[facade] block %d: %.0f m tall, %.0f x %.0f" % [shell.block_id, tall0, shell.half.x * 2.0,
+		shell.half.y * 2.0])
+	var out_n: Vector3 = fr.basis * Vector3(0, 0, 1)
+	var face_y: float = TownSet.STOREY * 2.5
+	var at: Vector3 = fr * Vector3(0, face_y, shell.half.y + 0.3)
+	var eye: Vector3 = fr * Vector3(0, face_y + 2.0, shell.half.y + 26.0)
+	await _rig_photo(eye, at, "facade_before")
+	var from: Vector3 = at + out_n * 10.0
+	var into: Vector3 = fr * Vector3(0, face_y, 0)
+	var before: float = Obstacles.segment(from, into)
+	_rocket_at(at)
+	for k in Engine.physics_ticks_per_second:
+		await world.get_tree().physics_frame
+	var after: float = Obstacles.segment(from, into)
+	print("[facade] one rocket at the front, storey 3: storeys %d, a round in stops at %.2f of the way, was %.2f" % [
+		shell.storeys.size(), after, before])
+	if not shell.upper:
+		bad.append("the storeys over the ground floor were never built")
+	if after <= before + 0.05:
+		bad.append("no hole in the front where the rocket went in")
+	await _rig_photo(eye, at, "facade_hole")
+	# round the second storey until it comes down
+	var n0: int = shell.storeys.size()
+	var rockets := 0
+	var y2: float = TownSet.STOREY * 1.5
+	var ring: Array = []
+	for f in [[Vector3(0, 0, 1), shell.half.x, shell.half.y], [Vector3(0, 0, -1), shell.half.x, shell.half.y],
+			[Vector3(1, 0, 0), shell.half.y, shell.half.x], [Vector3(-1, 0, 0), shell.half.y, shell.half.x]]:
+		var nrm: Vector3 = f[0]
+		var along := Vector3(nrm.z, 0, nrm.x)
+		var u: float = -float(f[1]) + 2.0
+		while u < float(f[1]) - 1.0:
+			ring.append(nrm * (float(f[2]) + 0.3) + along * u + Vector3(0, y2, 0))
+			u += 5.0
+	for p in ring:
+		if shell.storeys.size() < n0 or Obstacles.gone(shell.block_id):
+			break
+		_rocket_at(fr * (p as Vector3))
+		rockets += 1
+		for k in 10:
+			await world.get_tree().physics_frame
+	for k in Engine.physics_ticks_per_second:
+		await world.get_tree().physics_frame
+	var top1: float = Obstacles.top_of(shell.block_id) if Obstacles.gone(shell.block_id) else _shell_top(shell)
+	print("[facade] %d rockets round storey 2: storeys %d -> %d, roof %.1f m -> %.1f m" % [rockets, n0,
+		shell.storeys.size(), tall0, top1 - fr.origin.y])
+	if shell.storeys.size() >= n0:
+		bad.append("storey 2 stood with its walls shot away")
+	elif (tall0 - (top1 - fr.origin.y)) < TownSet.STOREY - 1.0:
+		# a storey at least: what lands on the one under it may take that too
+		bad.append("the roof did not come down by a storey")
+	await _rig_photo(eye + out_n * 10.0, fr * Vector3(0, tall0 * 0.4, 0), "facade_storey")
+	# and the ground floor, until it is all down
+	var id: int = shell.block_id
+	all_boxes = shell.boxes()
+	var guard := 0
+	while not Obstacles.gone(id) and guard < 90:
+		var p2: Vector3 = ring[guard % ring.size()]
+		_rocket_at(fr * Vector3(p2.x, 1.4, p2.z))
+		guard += 1
+		for k in 10:
+			await world.get_tree().physics_frame
+		# a collapse on its way down is not shot at: it is counted as the
+		# rockets it took to start it
+		var wait := 0
+		while is_instance_valid(shell) and shell._settling and wait < 1200:
+			await world.get_tree().physics_frame
+			wait += 1
+	for k in Engine.physics_ticks_per_second * 4:
+		await world.get_tree().physics_frame
+	print("[facade] %d rockets at the ground floor: block %s, heap %d" % [guard,
+		"DOWN" if Obstacles.gone(id) else "standing", Obstacles.rubble_of(id)])
+	if not Obstacles.gone(id):
+		bad.append("ninety rockets and it still stands")
+	# what is solid of the heap is under what is drawn: a round across its
+	# edge at chest height goes over the low part
+	var g: float = Sim.height_at(fr.origin.x, fr.origin.z)
+	var edge_a: Vector3 = fr * Vector3(-hv.x - 5.0, 0, hv.y * 0.85)
+	var edge_b: Vector3 = fr * Vector3(hv.x + 5.0, 0, hv.y * 0.85)
+	edge_a.y = g + 1.4
+	edge_b.y = g + 1.4
+	var edge_hit: float = Obstacles.segment(edge_a, edge_b)
+	if edge_hit < 1.0:
+		var sid: int = Obstacles.seg_id
+		print("[facade] stopped by box %d: rubble %s, top %.1f m over the ground, centre %s" % [sid,
+			str(Obstacles.is_rubble(sid)), Obstacles.top_of(sid) - g, str(Obstacles.centre_of(sid))])
+	var left := 0
+	for bid in all_boxes:
+		if not Obstacles.gone(int(bid)):
+			left += 1
+	print("[facade] a round across the edge of the heap at 1.4 m: %s; shell boxes left standing %d" % [
+		"stopped" if edge_hit < 1.0 else "goes over", left])
+	if edge_hit < 1.0:
+		bad.append("the heap's edge stops a round over the top of the rubble")
+	# nothing left lying in the air where a floor was
+	var floating := 0
+	var lying := 0
+	for n in world.get_tree().get_nodes_in_group("wreckage"):
+		if not (n is Effects.Debris) or not (n as Effects.Debris).at_rest():
+			continue
+		var q: Vector3 = (n as Node3D).global_position
+		if (fr.affine_inverse() * q).abs().x > hv.x + 3.0 or (fr.affine_inverse() * q).abs().z > hv.y + 3.0:
+			continue
+		lying += 1
+		var under: float = maxf(Sim.height_at(q.x, q.z), Obstacles.floor_under(q.x, q.z, q.y + 0.3))
+		if q.y - under > 1.0:
+			floating += 1
+	print("[facade] %d pieces lying on the site, %d of them more than a metre over what is under them" % [lying, floating])
+	if floating > 0:
+		bad.append("debris left in the air")
+	if left > 0:
+		bad.append("%d boxes of the shell left standing with nothing drawn" % left)
+	await _rig_photo(eye + out_n * 6.0, fr * Vector3(0, 1.0, 0), "facade_heap")
+	print("[facade] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+func _shell_top(sh: BuildingShell) -> float:
+	var top := -INF
+	for s in sh.storeys:
+		for p in (s as Dictionary)["parts"]:
+			if bool(p[3]):
+				top = maxf(top, (sh.frame * (p[1] as Vector3)).y + (p[0] as Vector3).y * 0.5)
+	return top
+#endregion
+
+#region --holetest
+## Rounds into a wall and into the ground: a hole where each one landed, lying
+## on the surface, and nothing drawn that swells and glows like a burst.
+## --preset=cqb:foot --holetest (or --holeshot=DIR, windowed)
+var _hole_test := false
+
+func tick_hole_test() -> void:
+	if not _hole_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_hole_test = false
+	_run_hole_test()
+
+func _run_hole_test() -> void:
+	var bad: Array = []
+	var w: Walker = world.walker
+	var at: Vector3 = w.global_position
+	# the nearest wall a man could stand and shoot at
+	var wall := -1
+	var best := INF
+	for id in Obstacles.ids_in(Vector2(at.x - 80, at.z - 80), Vector2(at.x + 80, at.z + 80)):
+		if Obstacles.gone(id) or Obstacles.top_of(id) - Obstacles.centre_of(id).y < 3.0:
+			continue
+		var h: Vector2 = Obstacles.half_of(id)
+		if minf(h.x, h.y) < 4.0:
+			continue
+		var c: Vector3 = Obstacles.centre_of(id)
+		var d: float = Vector2(c.x - at.x, c.z - at.z).length()
+		if d < best:
+			best = d
+			wall = id
+	if wall < 0:
+		print("[holes] RESULT: SKIPPED -- no wall near")
+		world.get_tree().quit()
+		return
+	var c2: Vector3 = Obstacles.centre_of(wall)
+	var eye0 := Vector3(at.x, at.y + 1.6, at.z)
+	var tgt0 := Vector3(c2.x, at.y + 1.6, c2.z)
+	var t0: float = Obstacles.segment(eye0, tgt0)
+	var face: Vector3 = eye0.lerp(tgt0, t0)
+	var n: Vector3 = Obstacles.normal_at(Obstacles.seg_id, face)
+	var g: float = Sim.height_at(face.x, face.z)
+	var aim_at := Vector3(face.x, g + 1.6, face.z)
+	var from: Vector3 = aim_at + n * 12.0
+	var booms_before: int = _count_booms(aim_at)
+	var g_kit: Dictionary = Firearm.spec("carbine")
+	for i in 10:
+		var tgt: Vector3 = aim_at + Vector3(randf_range(-0.6, 0.6), randf_range(-0.4, 0.4), 0)
+		Firearm.fire(world, null, 1 - w.side, g_kit, from, (tgt - from).normalized(), 0.0)
+		await world.get_tree().physics_frame
+	# and into the ground in front of it
+	for i in 5:
+		var tgt2: Vector3 = from - n * 4.0 + Vector3(randf_range(-1, 1), 0, randf_range(-1, 1))
+		tgt2.y = Sim.height_at(tgt2.x, tgt2.z)
+		Firearm.fire(world, null, 1 - w.side, g_kit, from + Vector3(0, 1.5, 0),
+			(tgt2 - from - Vector3(0, 1.5, 0)).normalized(), 0.0)
+		await world.get_tree().physics_frame
+	var booms_mid: int = _count_booms(aim_at)
+	for k in Engine.physics_ticks_per_second:
+		await world.get_tree().physics_frame
+	var holes: Array = world.get_tree().get_nodes_in_group("bullet_hole")
+	var on_wall := 0
+	var on_ground := 0
+	for hn in holes:
+		var d: Decal = hn
+		var p: Vector3 = d.global_position
+		if absf(p.y - Sim.height_at(p.x, p.z)) < 0.1:
+			on_ground += 1
+		elif absf((p - face).dot(n)) < 0.1:
+			on_wall += 1
+	print("[holes] %d holes: %d on the wall, %d on the ground; bursts drawn while firing %d" % [
+		holes.size(), on_wall, on_ground, booms_mid - booms_before])
+	if on_wall < 8:
+		bad.append("only %d holes on the wall from 10 rounds" % on_wall)
+	if on_ground < 4:
+		bad.append("only %d holes in the ground from 5 rounds" % on_ground)
+	if booms_mid - booms_before > 0:
+		bad.append("rounds landing drew %d bursts" % (booms_mid - booms_before))
+	await _rig_photo(aim_at + n * 3.0 + Vector3(0, 0.4, 0), aim_at, "holes_wall")
+	await _rig_photo(from - n * 2.0 + Vector3(0, 1.6, 0), from - n * 4.0, "holes_ground")
+	print("[holes] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+## Bursts drawn within a few metres of `near` (the AI squads fight on through
+## the test, and their grenades are not the rounds being looked at).
+func _count_booms(near: Vector3) -> int:
+	var k := 0
+	for c in world.get_children():
+		if c is Effects.Boom and (c as Node3D).global_position.distance_to(near) < 5.0:
+			k += 1
+	return k
+#endregion
+
 #region --mortartest
 ## The mortar worked as it is meant to be: set up on the ground, laid on a
 ## block a few hundred metres off, and rounds put onto it until it comes down.
@@ -2923,5 +3320,188 @@ func _run_sight_test() -> void:
 		w.pitch = 0.0
 		print("[sight]            pitched %s" % "; ".join(PackedStringArray(pres)))
 	print("[sight] worst at rest: %.0f MOA; worst off the eye pitched %.1f cm; nearest to the lens %.0f cm" % [worst, pitch_worst * 100.0, near_worst * 100.0])
+	world.get_tree().quit()
+#endregion
+
+
+#region --dolltest
+## A man who is killed falls as himself: his own uniform, helmet, face and kit,
+## not a stack of boxes in his colours. One enemy is put in front of the
+## player and shot; every limb of what falls has to be drawn with his parts.
+##   --preset=cqb:foot --dolltest     (--dollshot=DIR to photograph it)
+var _doll_test := false
+
+func tick_doll_test() -> void:
+	if not _doll_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_doll_test = false
+	_run_doll_test()
+
+func _run_doll_test() -> void:
+	for i in 120:
+		await world.get_tree().physics_frame
+	if is_instance_valid(world.deploy_ui):
+		world.deploy_ui.visible = false
+	var man: Soldier = null
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd) and (sd as Soldier).alive and (sd as Soldier).team == 1:
+			man = sd
+			break
+	if man == null:
+		print("[doll] RESULT: SKIPPED -- no enemy")
+		world.get_tree().quit()
+		return
+	var me: Vector3 = world.walker.global_position
+	var at := me + Vector3(0, 0, -4.0)
+	at.y = Sim.height_at(at.x, at.z)
+	man.set_physics_process(false)
+	man.set_process(false)
+	man.global_position = at
+	for i in 4:
+		await world.get_tree().process_frame
+	var eye := at + Vector3(2.2, 1.5, 2.6)
+	await _rig_photo(eye, at + Vector3(0, 0.9, 0), "doll_alive")
+	var had: Array = world.find_children("*", "Ragdoll", true, false)
+	# where his limbs are, posed, the moment before
+	var was := {}
+	for k in ["fore_r", "fore_l", "shin_l", "head"]:
+		was[k] = (man.body.get(k) as Node3D).global_position
+	man._last_head = false
+	man._last_low = false
+	man.vel = Vector3.ZERO      # standing still: what moves him is the shot
+	# rifle rounds until he drops: a big enough hit leaves nothing to fall
+	for i in 20:
+		if not man.alive:
+			break
+		man.take_hit(26.0, world.walker)
+	var doll: Ragdoll = null
+	for ch in world.find_children("*", "Ragdoll", true, false):
+		if not had.has(ch):
+			doll = ch
+	if doll == null:
+		print("[doll] RESULT: FAILED -- nothing fell (alive %s)" % str(man.alive if is_instance_valid(man) else false))
+		world.get_tree().quit()
+		return
+	var worst := 0.0
+	for k in was:
+		if doll.bodies.has(k):
+			worst = maxf(worst, (doll.bodies[k] as Node3D).global_position.distance_to(was[k]))
+	print("[doll] limbs start %.3f m at most from where the figure had them" % worst)
+	var y0 := {}
+	for k in doll.bodies:
+		y0[k] = (doll.bodies[k] as Node3D).global_position.y
+	var p0: Vector3 = (doll.bodies["pelvis"] as Node3D).global_position
+	var rise := 0.0
+	var fastest := 0.0
+	var gap := 0.0
+	# each limb's joint, as it sits in what it hangs from
+	var pins: Array = []
+	for l in Ragdoll.POSED:
+		if String(l[1]) != "" and doll.bodies.has(l[0]) and doll.bodies.has(l[1]):
+			var pa: Node3D = doll.bodies[l[1]]
+			pins.append([pa, doll.bodies[l[0]], pa.global_transform.affine_inverse() * (doll.bodies[l[0]] as Node3D).global_position])
+	var shot_dir: Vector3 = (at - world.walker.global_position)
+	shot_dir.y = 0.0
+	await _rig_photo(eye, at + Vector3(0, 0.9, 0), "doll_falling")
+	for i in 150:
+		await world.get_tree().physics_frame
+		for k in doll.bodies:
+			if is_instance_valid(doll.bodies[k]):
+				var sp: float = (doll.bodies[k] as RigidBody3D).linear_velocity.length()
+				if sp > fastest + 1.0 and OS.has_environment("DOLL_DEBUG"):
+					print("[doll] frame %d: %s at %.1f m/s, %.2f m up" % [i, k, sp,
+						(doll.bodies[k] as Node3D).global_position.y - at.y])
+				fastest = maxf(fastest, sp)
+				if k in ["pelvis", "torso"]:
+					rise = maxf(rise, (doll.bodies[k] as Node3D).global_position.y - float(y0[k]))
+		for pn in pins:
+			if is_instance_valid(pn[0]) and is_instance_valid(pn[1]):
+				gap = maxf(gap, ((pn[0] as Node3D).global_transform * (pn[2] as Vector3)).distance_to((pn[1] as Node3D).global_position))
+	var moved: Vector3 = (doll.bodies["torso"] as Node3D).global_position - p0
+	moved.y = 0.0
+	print("[doll] body rose %.2f m; fastest limb %.1f m/s; widest a joint opened %.3f m; chest went %.2f m, %.0f deg off the line of the shot" % [
+		rise, fastest, gap, moved.length(), rad_to_deg(moved.angle_to(shot_dir))])
+	var lie: Vector3 = (doll.bodies["pelvis"] as Node3D).global_position if doll.bodies.has("pelvis") else at
+	await _rig_photo(lie + Vector3(1.8, 3.2, 1.8), lie, "doll_down")
+	var dressed := 0
+	var boxes := 0
+	for k in doll.bodies:
+		var b: Node = doll.bodies[k]
+		if b.get_node_or_null("M") != null:
+			boxes += 1
+		elif b.find_children("*", "MeshInstance3D", true, false).size() > 0:
+			dressed += 1
+	print("[doll] %d limbs drawn as him, %d as plain boxes; missing %s" % [dressed, boxes, str(doll.lost)])
+	print("[doll] RESULT: %s" % ("ok" if boxes == 0 and dressed == doll.bodies.size()
+		and worst < 0.02 and rise < 0.1 and fastest < 7.0 and gap < 0.04 else "FAILED"))
+	world.get_tree().quit()
+#endregion
+
+
+#region --hitboxtest
+## Rounds hit a man where he is drawn. Lines are aimed at the middle of every
+## part of every soldier's figure, from several sides, while the fight goes
+## on; each is asked of the old upright column and of the drawn limbs. And
+## lines aimed a hand's width clear of him have to miss.
+##   --preset=cqb:foot --hitboxtest
+var _hitbox_test := false
+
+func tick_hitbox_test() -> void:
+	if not _hitbox_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_hitbox_test = false
+	_run_hitbox_test()
+
+func _run_hitbox_test() -> void:
+	for i in 900:
+		await world.get_tree().physics_frame
+	var old_hit := 0
+	var new_hit := 0
+	var lines := 0
+	var clear_hit := 0
+	var clear_lines := 0
+	var by_part := {}
+	for sd in world.cqb.soldiers:
+		if not is_instance_valid(sd) or not (sd as Soldier).alive:
+			continue
+		var man: Soldier = sd
+		var fig: Pilot = man.body
+		for mi in fig.find_children("*", "MeshInstance3D", true, false):
+			var m: MeshInstance3D = mi
+			if not m.is_visible_in_tree() or fig.weapon_mount.is_ancestor_of(m):
+				continue
+			var part: String = String(m.get_parent().name)
+			var c: Vector3 = m.global_transform * m.get_aabb().get_center()
+			for a in 4:
+				var dir := Vector3(cos(a * TAU / 4.0 + 0.3), 0.05, sin(a * TAU / 4.0 + 0.3)).normalized()
+				var from: Vector3 = c - dir * 30.0
+				var to: Vector3 = c + dir * 2.0
+				lines += 1
+				var o: Vector2 = Firearm.body_hit(man.global_position, man.crouching, from, to)
+				var n: Vector2 = fig.bullet_hit(from, to)
+				if o.x > 0.0:
+					old_hit += 1
+				if n.x > 0.0:
+					new_hit += 1
+				var e: Array = by_part.get(part, [0, 0, 0])
+				e[0] += 1
+				e[1] += 1 if o.x > 0.0 else 0
+				e[2] += 1 if n.x > 0.0 else 0
+				by_part[part] = e
+		# clear of him: a line past his chest 45 cm to the side
+		var chest: Vector3 = fig.torso.to_global(Vector3(0, 0.25, 0))
+		for a in 4:
+			var dir2 := Vector3(cos(a * TAU / 4.0), 0.0, sin(a * TAU / 4.0))
+			var side := dir2.cross(Vector3.UP).normalized() * 0.45
+			clear_lines += 1
+			if fig.bullet_hit(chest + side - dir2 * 30.0, chest + side + dir2 * 2.0).x > 0.0:
+				clear_hit += 1
+	for part in by_part:
+		var e: Array = by_part[part]
+		print("[hitbox] %-9s %4d lines: column %3d%%, drawn limbs %3d%%" % [part, e[0],
+			int(100.0 * e[1] / maxf(e[0], 1.0)), int(100.0 * e[2] / maxf(e[0], 1.0))])
+	print("[hitbox] %d lines at drawn parts: column %d%%, drawn limbs %d%%; %d of %d lines 45 cm clear of the chest hit" % [
+		lines, int(100.0 * old_hit / maxf(lines, 1.0)), int(100.0 * new_hit / maxf(lines, 1.0)), clear_hit, clear_lines])
+	print("[hitbox] RESULT: %s" % ("ok" if lines > 0 and new_hit >= lines * 0.9 and clear_hit == 0 else "FAILED"))
 	world.get_tree().quit()
 #endregion

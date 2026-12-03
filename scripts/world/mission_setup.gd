@@ -347,6 +347,7 @@ func setup_ramp() -> void:
 			got = world._spawn_tank(spot, deg_to_rad(90.0), 0, world._drive_kind)
 			lot.append(got)
 		if is_instance_valid(got):
+			got.apply_loadout()
 			world.crew.enter_tank(got)
 		world._drive_kind = ""
 		return

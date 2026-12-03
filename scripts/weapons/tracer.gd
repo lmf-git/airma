@@ -296,7 +296,8 @@ func _fly(delta: float) -> void:
 			look_at(to + vel, Vector3.UP)
 		if to.y < Sim.height_at(to.x, to.z):
 			ended_at = to
-			Effects.bullet_impact(get_tree().current_scene, to, false)
+			var gnd := Vector3(to.x, Sim.height_at(to.x, to.z), to.z)
+			Effects.bullet_impact(get_tree().current_scene, gnd, false, vel.normalized(), Vector3.UP)
 			queue_free()
 		elif life <= 0.0:
 			ended_at = to
@@ -421,6 +422,7 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 	var wall: float = Obstacles.segment(from, stop)
 	var wall_exit: float = Obstacles.seg_exit
 	var wall_soft: bool = Obstacles.seg_soft
+	var wall_id: int = Obstacles.seg_id
 	# and the ground, on the same footing: whatever is behind a fold in
 	# the road is as safe from the round as whatever is behind a wall
 	var dirt: float = _ground_t(from, to_in)
@@ -565,8 +567,10 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		if flesh:
 			Effects.blood(world, where)
 		else:
-			# paper on a board takes a round with a thwack, not a ricochet
-			Effects.bullet_impact(world, where, not best.is_in_group("range_target"))
+			# paper on a board takes a round with a thwack, not a ricochet;
+			# and the hole goes with whatever it is in
+			Effects.bullet_impact(world, where, not best.is_in_group("range_target"),
+				vel.normalized(), Vector3.ZERO, best as Node3D)
 		if is_instance_valid(shooter) and shooter.has_method("hit_confirm"):
 			var dead_now: bool = was_alive and best.has_method("is_alive") \
 				and not best.is_alive()
@@ -582,7 +586,8 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		return 1
 	if cut < 1.0:
 		var dir: Vector3 = vel.normalized()
-		Effects.bullet_impact(world, stop - dir * 0.05, wall <= dirt)
+		var face_n: Vector3 = Obstacles.normal_at(wall_id, stop) if wall <= dirt else Vector3.UP
+		Effects.bullet_impact(world, stop - dir * 0.01, wall <= dirt, dir, face_n)
 		if wall <= dirt and pen > 0.0:
 			var span: float = from.distance_to(to_in)
 			var thick: float = (wall_exit - wall) * span * (0.3 if wall_soft else 1.0)
@@ -591,7 +596,9 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 				dmg *= 0.8
 				vel *= 0.92
 				var out: Vector3 = from.lerp(to_in, wall_exit) + dir * 0.03
-				Effects.bullet_impact(world, out, true)
+				# and a hole on the far side, where it came out
+				Effects.bullet_impact(world, out, true, dir,
+					-Obstacles.normal_at(wall_id, from.lerp(to_in, wall)) if wall_id >= 0 else dir)
 				if wall_exit >= 1.0:
 					# it comes out past where this tick would have left it
 					global_position = out

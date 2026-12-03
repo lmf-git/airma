@@ -781,7 +781,8 @@ func _set_preview(id: String) -> void:
 		t.position = Vector3(0, -1.4, 0)
 		preview.scale = Vector3.ONE * 1.55
 		return
-	var m := JetFactory.build(JetSpec.get_spec(id))
+	# with the stores the player has chosen for it hanging off it
+	var m := JetFactory.build(Loadout.apply_jet(JetSpec.get_spec(id), id))
 	preview.add_child(m["root"])
 	for g in m["gear"]:
 		g.rotation.x = deg_to_rad(88.0)
@@ -1286,6 +1287,7 @@ func _make_player(id: String) -> void:
 	else:
 		craft = PlayerJet.new()
 	player = craft
+	player.loaded = true
 	player.setup(id)
 	player.team = 0
 	player.name = "Player"

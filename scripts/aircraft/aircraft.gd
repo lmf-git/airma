@@ -185,8 +185,18 @@ func make_ghost() -> void:
 	gravity_scale = 0.0
 	set_meta("ghost", true)
 
+## The player's own: it carries the stores chosen in the hangar (`Loadout`).
+var loaded := false
+## Another player's stores, as he announced them (`NetLink`): set on his ghost
+## before `setup`.
+var loadout: Array = []
+
 func setup(id: String) -> void:
 	spec = JetSpec.get_spec(id)
+	if loaded:
+		spec = Loadout.apply_jet(spec, id)
+	elif not loadout.is_empty():
+		spec = Loadout.apply_jet(spec, id, loadout)
 	# Nothing nuclear over a street fight. A B-2 came to a match about one town
 	# with a B83 in the bay, and one release ended it for both sides. The same
 	# stations carry cluster bombs there instead -- what the carpet-bombing

@@ -34,6 +34,8 @@ func _exit_tree() -> void:
 	# and the buildings that were opened up are stood back on the ground
 	for h in _hollowed:
 		if not Obstacles.gone(int(h[0])):
+			if h.size() > 6 and is_instance_valid(h[6]):
+				(h[6] as BuildingShell).restore()
 			Obstacles.lift(int(h[0]), -float(h[1]))
 			if is_instance_valid(scenery):
 				scenery.lower_block(h[3])
@@ -640,6 +642,7 @@ func _hollow(id: int) -> void:
 	var lintel: float = g_hi + DOOR_H - g_lo
 	var st := MeshKit.begin()
 	var first: int = _boxes.size()
+	_parts_rec = []
 	# A partition across the long way, when there is the room for two rooms.
 	var long_x: bool = half.x >= half.y
 	var parted: bool = maxf(half.x, half.y) > 9.0
@@ -738,7 +741,12 @@ func _hollow(id: int) -> void:
 	mi.global_transform = Transform3D(bs, o)
 	for pn in panes_here:
 		_pane(mi, o, bs, float(pn[0]), float(pn[1]), float(pn[2]), lintel, pn[3], pn[4])
-	_hollowed.append([id, dy, mi, c, first, _boxes.size()])
+	var shell := BuildingShell.new()
+	shell.name = "Shell"
+	add_child(shell)
+	shell.setup(self, id, c, Transform3D(bs, o), half, _wall_mats[kind], mi, _parts_rec)
+	_parts_rec = null
+	_hollowed.append([id, dy, mi, c, first, _boxes.size(), shell])
 	stats["interiors"] = int(stats.get("interiors", 0)) + 1
 	stats["doors"] = int(stats.get("doors", 0)) + doors
 
@@ -830,20 +838,24 @@ static func _shatter(i: int) -> void:
 
 ## One length of a ground floor's wall, from `from` to `to` along `along` and
 ## `y0` to `y1` up it, in the building's own frame.
+## A stretch of ground floor wall, in bays a blast can take out one at a time
+## (`BuildingShell`): drawn into `st`, each bay its own box, and each recorded
+## in `_parts_rec` while a building is being opened up.
+var _parts_rec: Variant = null
 func _storey_wall(st: SurfaceTool, o: Vector3, bs: Basis, along: Vector3, off: Vector3,
 		from: float, to: float, y0: float, y1: float, thick := WALL_T) -> void:
-	if to - from < 0.15 or y1 - y0 < 0.1:
-		return
-	var is_x: bool = absf(along.x) > 0.5
-	var span: float = to - from
-	var size := Vector3(span, y1 - y0, thick) if is_x else Vector3(thick, y1 - y0, span)
-	var mid: Vector3 = off + along * ((from + to) * 0.5)
-	# the part that stands on the ground goes a little way into it
-	var deep: float = DEEP if y0 <= 0.0 else 0.0
-	MeshKit.box(st, size + Vector3(0, deep, 0), mid + Vector3(0, (y0 + y1 - deep) * 0.5, 0))
-	var id: int = Obstacles.add_box(o + bs * (mid + Vector3(0, y0, 0)), size.x * 0.5, size.y,
-		size.z * 0.5, bs.get_euler().y)
-	_boxes.append(id)
+	for b in BuildingShell.bays(along, off, from, to, y0, y1, thick):
+		var size: Vector3 = b[0]
+		var mid: Vector3 = b[1]
+		# the part that stands on the ground goes a little way into it
+		var deep: float = DEEP if y0 <= 0.0 else 0.0
+		MeshKit.box(st, size + Vector3(0, deep, 0), mid - Vector3(0, deep * 0.5, 0))
+		var id: int = Obstacles.add_box(o + bs * (mid - Vector3(0, size.y * 0.5, 0)), size.x * 0.5,
+			size.y, size.z * 0.5, bs.get_euler().y)
+		_boxes.append(id)
+		if _parts_rec != null:
+			(_parts_rec as Array).append([size, mid, id, true,
+				"inner" if thick < WALL_T else "wall"])
 
 ## A building that has come down takes its ground floor with it.
 func _process(delta: float) -> void:
@@ -852,6 +864,7 @@ func _process(delta: float) -> void:
 		return
 	_gone_t = 0.5
 	_fall_with_buildings()
+	_fall_crane(get_tree().current_scene)
 	_fall_props()
 	for i in range(_hollowed.size() - 1, -1, -1):
 		var h: Array = _hollowed[i]
@@ -861,6 +874,10 @@ func _process(delta: float) -> void:
 			Obstacles.remove(_boxes[k])
 		if is_instance_valid(h[2]):
 			(h[2] as Node).queue_free()
+		if h.size() > 6 and is_instance_valid(h[6]):
+			for bid in (h[6] as BuildingShell).boxes():
+				Obstacles.remove(int(bid))
+			(h[6] as Node).queue_free()
 		_hollowed.remove_at(i)
 
 ## What is bolted to a building comes down with it. The scaffolding up a
@@ -874,15 +891,37 @@ func _fall_with_buildings() -> void:
 		return
 	for i in range(scaffolds.size() - 1, -1, -1):
 		var sc: Array = scaffolds[i]
-		if sc.size() < 10 or not Obstacles.gone(int(sc[5])):
+		if sc.size() < 11:
+			continue
+		var down: bool = Obstacles.gone(int(sc[5]))
+		for k in range(int(sc[8]), int(sc[9])):
+			down = down or Obstacles.gone(_boxes[k])
+		if not down:
 			continue
 		for k in range(int(sc[8]), int(sc[9])):
 			Obstacles.remove(_boxes[k])
 		var at: Vector3 = sc[0]
 		var h: float = sc[4]
-		for part in [sc[6], sc[7]]:
-			if is_instance_valid(part):
-				_collapse(part as MeshInstance3D, world)
+		var n: Vector3 = sc[3]
+		# away from the wall it was against, the top furthest
+		if is_instance_valid(sc[6]) and not (sc[6] as Node).has_meta("flat"):
+			var fm: MeshInstance3D = sc[6]
+			_take_apart(fm, sc[10], n, 2.0, world, 1.0)
+			fm.queue_free()
+		if is_instance_valid(sc[7]) and not (sc[7] as Node).has_meta("flat"):
+			# the net comes down in a few torn sheets
+			var nmi: MeshInstance3D = sc[7]
+			var nmat: Material = nmi.mesh.surface_get_material(0) if nmi.mesh != null else null
+			var run: float = sc[2]
+			var axis: Vector3 = sc[1]
+			for k3 in 4:
+				var s: float = -run * 0.5 + run * (float(k3) + 0.5) / 4.0
+				var sheet := Vector3(run / 4.0, randf_range(1.5, 3.0), 0.03)
+				_piece(world, nmat, sheet,
+					Transform3D(Basis(Vector3.UP, atan2(axis.x, axis.z) - PI * 0.5),
+						nmi.global_position + axis * s + n * 0.76 + Vector3(0, randf_range(1.0, h), 0)),
+					n * randf_range(0.5, 2.0), 0.4)
+			nmi.queue_free()
 		for k2 in 3:
 			Effects.dust(world, at + (sc[1] as Vector3) * float(sc[2]) * (float(k2) - 1.0) * 0.35
 				+ Vector3(0, h * 0.3, 0), 2.5)
@@ -892,8 +931,18 @@ func _fall_with_buildings() -> void:
 		var l: Array = ladders[j]
 		if not Obstacles.gone(int(l[2])):
 			continue
-		if l.size() > 4 and is_instance_valid(l[4]):
-			_collapse(l[4] as MeshInstance3D, world)
+		if l.size() > 4 and is_instance_valid(l[4]) and not (l[4] as Node).has_meta("flat"):
+			# its two rails in lengths and a few of its rungs, off the wall
+			var lm: MeshInstance3D = l[4]
+			var lh: float = float(l[3]) - (l[0] as Vector3).y + 0.9
+			var rungs: Array = [[Vector3(0.05, lh, 0.05), Vector3(-0.24, lh * 0.5, 0.10)],
+				[Vector3(0.05, lh, 0.05), Vector3(0.24, lh * 0.5, 0.10)]]
+			var ry := 1.0
+			while ry < lh:
+				rungs.append([Vector3(0.48, 0.035, 0.035), Vector3(0, ry, 0.10)])
+				ry += 1.5
+			_take_apart(lm, rungs, l[1], 2.2, world, 0.8)
+			lm.queue_free()
 		ladders.remove_at(j)
 
 ## A prop a blast took the box out of comes down with it, to the heap the box
@@ -919,32 +968,156 @@ func _fall_props() -> void:
 		m.global_transform = Transform3D(b.scaled(Vector3(1.04, PROP_HEAP, 1.04)), p)
 		Effects.dust(world, p + Vector3(0, 0.6, 0), 1.6)
 
-## A piece of dressing whose wall has gone: it goes over away from where the
-## wall was and lies in the rubble, and a few bits of it fly.
-func _collapse(mi: MeshInstance3D, world: Node) -> void:
-	if mi.has_meta("flat"):
-		return
-	mi.set_meta("flat", true)
-	var b: Basis = mi.global_transform.basis
-	# Over onto its back, along the ground: rotated about its own along-face
-	# axis so the top comes away from the building and down, then pressed flat
-	# the way the nuke presses the rest of the street.
-	var tip := Basis(b.x.normalized(), deg_to_rad(randf_range(70.0, 85.0)))
-	mi.global_transform = Transform3D(tip * b, mi.global_position + Vector3(0, 0.2, 0))
+## Something built of tubes and boards (a scaffold, a crane) coming apart:
+## each part of `parts` ([size, middle] in the frame of `mi`) is cut into
+## lengths of at most `cut` metres and each length falls from where it was,
+## thrown `out` (and the higher, the further), tumbling, and lies flat where
+## it lands. It went over as one piece before, a whole scaffold tipped on its
+## side standing in the street.
+func _take_apart(mi: MeshInstance3D, parts: Array, out: Vector3, cut: float, world: Node,
+		throw: float, keep := 1.0) -> void:
 	var mat: Material = mi.mesh.surface_get_material(0) if mi.mesh != null else null
-	for k in 4:
-		var st := MeshKit.begin()
-		MeshKit.box(st, Vector3(randf_range(0.05, 0.12), randf_range(0.8, 2.4), randf_range(0.05, 0.12)),
-			Vector3.ZERO)
-		var d := Effects.Debris.new()
-		d.add_child(MeshKit.mi(MeshKit.finish(st, mat), "Bit"))
-		d.vel = Vector3(randf_range(-3, 3), randf_range(2.0, 6.0), randf_range(-3, 3))
-		d.spin = Vector3(randf_range(-6, 6), randf_range(-6, 6), randf_range(-6, 6))
-		d.rest_offset = 0.05
-		d.life = 40.0
-		world.add_child(d)
-		d.global_position = mi.global_position + Vector3(randf_range(-1, 1), randf_range(1.0, 4.0),
-			randf_range(-1, 1))
+	var xf: Transform3D = mi.global_transform
+	var base_y: float = xf.origin.y
+	for pr in parts:
+		var size: Vector3 = pr[0]
+		var at: Vector3 = pr[1]
+		# along its longest side, in pieces
+		var li := 0
+		for i in 3:
+			if size[i] > size[li]:
+				li = i
+		var n: int = maxi(1, ceili(size[li] / cut))
+		var piece: Vector3 = size
+		piece[li] = size[li] / float(n)
+		for k in n:
+			if keep < 1.0 and randf() > keep:
+				continue
+			var off := Vector3.ZERO
+			off[li] = -size[li] * 0.5 + piece[li] * (float(k) + 0.5)
+			var wp: Vector3 = xf * (at + off)
+			var high: float = clampf((wp.y - base_y) / 20.0, 0.0, 1.5)
+			var v: Vector3 = out * randf_range(0.5, 2.0) * throw * (0.5 + high) \
+				+ Vector3(randf_range(-1.2, 1.2), randf_range(0.0, 2.0), randf_range(-1.2, 1.2))
+			_piece(world, mat, piece * Vector3(randf_range(0.9, 1.0), 1.0, 1.0),
+				Transform3D(xf.basis, wp), v, randf_range(1.0, 4.0))
+
+## One falling piece of something.
+func _piece(world: Node, mat: Material, size: Vector3, at: Transform3D, vel: Vector3,
+		spin: float) -> void:
+	var st := MeshKit.begin()
+	MeshKit.box(st, size, Vector3.ZERO)
+	var d := Effects.Debris.new()
+	var m := MeshKit.mi(MeshKit.finish(st, mat), "Bit")
+	if size.x < 0.2 and size.z < 0.2:
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	d.add_child(m)
+	d.vel = vel
+	d.spin = Vector3(randf_range(-spin, spin), randf_range(-spin, spin) * 0.4, randf_range(-spin, spin))
+	d.rest_offset = minf(size.x, minf(size.y, size.z)) * 0.5
+	d.bounce = 0.25
+	d.lie = size
+	d.life = 45.0
+	world.add_child(d)
+	d.global_transform = at
+
+## A small blast (a rocket, a grenade, a cannon shell) near the scaffolding
+## or the crane. Anything big enough to flatten a building already takes them
+## through the field (`Obstacles.batter`, `kill_near`); this is for what is
+## not. A scaffold is tubes and boards and goes at a stroke; the crane takes
+## `CRANE_HITS` of wear at the mast or the jib: three rockets (each is a blast
+## and a shell burst, two apiece), four 40 mm grenades.
+const CRANE_HITS := 5.0
+static func rig_blast(at: Vector3, r: float) -> void:
+	for t in live:
+		if not is_instance_valid(t) \
+				or Vector2(at.x - t.centre.x, at.z - t.centre.y).length() > HALF + 60.0:
+			continue
+		for sc in t.scaffolds:
+			if (sc as Array).size() < 11:
+				continue
+			for k in range(int(sc[8]), int(sc[9])):
+				if _box_near(t._boxes[k], at, r):
+					Obstacles.remove(t._boxes[k])
+					break
+		if not t.crane.is_empty():
+			var c: Dictionary = t.crane
+			for id in c["boxes"]:
+				if _box_near(int(id), at, r):
+					c["wear"] = float(c["wear"]) + (1.0 if r >= 2.0 else 0.4)
+					if float(c["wear"]) >= CRANE_HITS:
+						Obstacles.remove(int(id))
+					break
+
+## A blast against the town's buildings: every bay of wall it reaches goes
+## (`BuildingShell.blast`). For rockets, grenades and shells as much as bombs.
+static func facade_blast(at: Vector3, r: float) -> int:
+	var n := 0
+	for t in live:
+		if not is_instance_valid(t) \
+				or Vector2(at.x - t.centre.x, at.z - t.centre.y).length() > HALF + 40.0:
+			continue
+		for h in t._hollowed:
+			if (h as Array).size() > 6 and is_instance_valid(h[6]):
+				var c: Vector3 = h[3]
+				if Vector2(at.x - c.x, at.z - c.z).length() > 30.0 + r:
+					continue
+				n += (h[6] as BuildingShell).blast(at, r)
+	return n
+
+## Is any part of structure `id` within `r` of `p`.
+static func _box_near(id: int, p: Vector3, r: float) -> bool:
+	if Obstacles.gone(id):
+		return false
+	var c: Vector3 = Obstacles.centre_of(id)
+	var hv: Vector2 = Obstacles.half_of(id)
+	var yaw: float = Obstacles.yaw_of(id)
+	var d := Vector3(p.x - c.x, 0.0, p.z - c.z).rotated(Vector3.UP, -yaw)
+	var ex: float = maxf(absf(d.x) - hv.x, 0.0)
+	var ez: float = maxf(absf(d.z) - hv.y, 0.0)
+	var top: float = Obstacles.top_of(id)
+	var bot: float = top - _height_of(id)
+	var ey: float = maxf(maxf(bot - p.y, p.y - top), 0.0)
+	return ex * ex + ey * ey + ez * ez <= r * r
+
+static func _height_of(id: int) -> float:
+	return Obstacles.height_of(id)
+
+## The crane: {"mesh", "weight", "parts", "boxes", "along", "wear"}; empty with none.
+var crane: Dictionary = {}
+
+## The crane comes down once its mast or its jib has gone out of the field:
+## the jib swings down and breaks up along the line it was pointing, the
+## mast folds and comes down in lengths of lattice round its foot, the
+## counterweight drops where it hung.
+func _fall_crane(world: Node) -> void:
+	if crane.is_empty():
+		return
+	var down := false
+	for id in crane["boxes"]:
+		down = down or Obstacles.gone(int(id))
+	if not down:
+		return
+	var c: Dictionary = crane
+	crane = {}
+	for id in c["boxes"]:
+		Obstacles.remove(int(id))
+	var along: Vector3 = c["along"]
+	var mi: MeshInstance3D = c["mesh"]
+	# (pressed flat where it stood by something very large: left as it is)
+	if is_instance_valid(mi) and not mi.has_meta("flat"):
+		var o: Vector3 = mi.global_position
+		_take_apart(mi, c["mast"], along * 0.4, 3.0, world, 1.0, 0.85)
+		_take_apart(mi, c["jib"], along, 4.0, world, 2.2)
+		for k in 6:
+			Effects.dust(world, o + along * float(k) * 7.0 + Vector3(0, 1.0, 0), 4.0)
+		Sfx.play_at(world, "thump", o, 4.0, 0.5, 1500.0)
+		Sfx.play_at(world, "thump", o + along * 20.0, 2.0, 0.6, 1500.0)
+		mi.queue_free()
+	var cm: MeshInstance3D = c["weight"]
+	if is_instance_valid(cm) and not cm.has_meta("flat"):
+		_take_apart(cm, c["weight_parts"], -along * 0.3, 1.3, world, 0.6)
+		cm.queue_free()
 
 ## A building site: a tower crane you can climb and walk out along, and the
 ## stacks it was lifting. The mast is a wall like any other -- take hold of it
@@ -954,15 +1127,21 @@ func _crane(cx: float, cz: float) -> void:
 	var h := 30.0
 	var yellow := MeshKit.mat(Color(0.86, 0.66, 0.10), 0.6, 0.3)
 	var st := MeshKit.begin()
+	# what it comes apart into, [size, middle]: the mast and the jib
+	var mast: Array = []
+	var jibp: Array = []
 	# the mast: four legs and the lacing between them
 	for sx in [-1.0, 1.0]:
 		for sz in [-1.0, 1.0]:
 			MeshKit.box(st, Vector3(0.18, h + DEEP, 0.18), Vector3(sx, (h - DEEP) * 0.5, sz))
+			mast.append([Vector3(0.18, h, 0.18), Vector3(sx, h * 0.5, sz)])
 	var lvl := 1.5
 	while lvl < h:
 		for sx in [-1.0, 1.0]:
 			MeshKit.box(st, Vector3(0.08, 0.08, 2.0), Vector3(sx, lvl, 0))
 			MeshKit.box(st, Vector3(2.0, 0.08, 0.08), Vector3(0, lvl, sx))
+			mast.append([Vector3(0.08, 0.08, 2.0), Vector3(sx, lvl, 0)])
+			mast.append([Vector3(2.0, 0.08, 0.08), Vector3(0, lvl, sx)])
 		lvl += 1.5
 	# the concrete it stands on
 	MeshKit.box(st, Vector3(5.0, 0.5 + DEEP, 5.0), Vector3(0, 0.25 - DEEP * 0.5, 0))
@@ -980,17 +1159,23 @@ func _crane(cx: float, cz: float) -> void:
 	var mid_j: Vector3 = along * (jib - back) * 0.5
 	var size_j := Vector3(jib + back, 0.9, 1.5) if is_x else Vector3(1.5, 0.9, jib + back)
 	MeshKit.box(st, size_j, mid_j + Vector3(0, h - 0.45, 0))
+	jibp.append([size_j, mid_j + Vector3(0, h - 0.45, 0)])
 	# handrails, so it reads as somewhere you are meant to be able to walk
 	for sgn in [-1.0, 1.0]:
 		var rail := Vector3(jib + back, 0.06, 0.06) if is_x else Vector3(0.06, 0.06, jib + back)
 		var off := Vector3(0, 0, sgn * 0.72) if is_x else Vector3(sgn * 0.72, 0, 0)
 		MeshKit.box(st, rail, mid_j + off + Vector3(0, h + 1.0, 0))
+		jibp.append([rail, mid_j + off + Vector3(0, h + 1.0, 0)])
 	_solid(o + mid_j + Vector3(0, h - 0.9, 0), size_j, 0.0)
+	var jib_id: int = _boxes[_boxes.size() - 1]
 	# the tower head and the ties
 	MeshKit.box(st, Vector3(0.3, 6.0, 0.3), Vector3(0, h + 3.0, 0))
+	jibp.append([Vector3(0.3, 6.0, 0.3), Vector3(0, h + 3.0, 0)])
 	# the hook, hanging where the load was
 	MeshKit.box(st, Vector3(0.06, 14.0, 0.06), along * 24.0 + Vector3(0, h - 7.9, 0))
 	MeshKit.box(st, Vector3(0.5, 0.7, 0.5), along * 24.0 + Vector3(0, h - 15.0, 0))
+	jibp.append([Vector3(0.06, 14.0, 0.06), along * 24.0 + Vector3(0, h - 7.9, 0)])
+	jibp.append([Vector3(0.5, 0.7, 0.5), along * 24.0 + Vector3(0, h - 15.0, 0)])
 	var mi := MeshKit.mi(MeshKit.finish(st, yellow), "Crane")
 	add_child(mi)
 	mi.global_position = o
@@ -999,6 +1184,14 @@ func _crane(cx: float, cz: float) -> void:
 	var cm := MeshKit.mi(MeshKit.finish(cw, MeshKit.mat(Color(0.55, 0.55, 0.53), 0.95, 0.0)), "Weight")
 	add_child(cm)
 	cm.global_position = o
+	# Breakable now, as the rest of the street is: the field brings it down
+	# (a mortar bomb, a bomb), and so do a few rockets (`rig_blast`).
+	Obstacles.set_breakable(mast_id, 0.0)
+	Obstacles.set_breakable(jib_id, 0.0)
+	crane = {"mesh": mi, "weight": cm, "mast": mast, "jib": jibp, "boxes": [mast_id, jib_id],
+		"along": along, "wear": 0.0,
+		"weight_parts": [[Vector3(2.4, 1.1, 1.2), -along * (back - 1.6) + Vector3(0, h - 2.5, -0.6)],
+			[Vector3(2.4, 1.1, 1.2), -along * (back - 1.6) + Vector3(0, h - 1.5, 0.6)]]}
 	# what it was lifting: containers two high, and pipe
 	var side := Vector3(-along.z, 0, along.x)
 	for k in 2:
@@ -1086,15 +1279,20 @@ func _scaffold(lot: Vector2) -> void:
 		return
 	var first_box: int = _boxes.size()
 	var st := MeshKit.begin()
+	# every tube and board, [size, middle] from `mid`: what it comes apart into
+	var parts: Array = []
 	var poles := int(run / 2.4) + 1
 	for k in poles + 1:
 		var s: float = -run * 0.5 + run * float(k) / float(poles)
 		for dep in [-0.7, 0.7]:
 			var pp := Vector3(dep, (h - DEEP) * 0.5, s) if is_x else Vector3(s, (h - DEEP) * 0.5, dep)
 			MeshKit.box(st, Vector3(0.07, h + DEEP, 0.07), pp)
+			parts.append([Vector3(0.07, h, 0.07), pp + Vector3(0, DEEP * 0.5, 0)])
 	var deck := 2.3
 	while deck <= h + 0.01:
-		MeshKit.box(st, Vector3(1.5, 0.07, run) if is_x else Vector3(run, 0.07, 1.5), Vector3(0, deck, 0))
+		var dsz := Vector3(1.5, 0.07, run) if is_x else Vector3(run, 0.07, 1.5)
+		MeshKit.box(st, dsz, Vector3(0, deck, 0))
+		parts.append([dsz, Vector3(0, deck, 0)])
 		deck += 2.3
 	var fm := MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.55, 0.56, 0.58), 0.5, 0.6)), "Scaffold")
 	add_child(fm)
@@ -1132,11 +1330,16 @@ func _scaffold(lot: Vector2) -> void:
 	var net_h: float = maxf(top_deck, 2.3)
 	_solid(mid + n * 0.76, Vector3(0.08, net_h, run) if is_x else Vector3(run, net_h, 0.08), 0.0)
 	var last_box: int = _boxes.size()
+	# A blast that reaches any of it brings the lot down (`_fall_with_buildings`):
+	# a mortar bomb or a bigger blast through the field, and anything smaller
+	# through `rig_blast`. Nothing left standing of it as a heap.
+	for k in range(first_box, last_box):
+		Obstacles.set_breakable(_boxes[k], 0.0)
 	# and the ladder up the outside of it
 	_ladder(_boxes[_boxes.size() - 1], mid + n * 6.0, run * 0.5 - 1.0)
 	# [mid, along, run, out, height, the building it is bolted to, its frame,
-	# its net, and its own boxes from .. to]: see `_fall_with_buildings`
-	scaffolds.append([mid, axis, run, n, h, id, fm, nmi, first_box, last_box])
+	# its net, its own boxes from .. to, and its parts]: see `_fall_with_buildings`
+	scaffolds.append([mid, axis, run, n, h, id, fm, nmi, first_box, last_box, parts])
 	stats["scaffolds"] = int(stats.get("scaffolds", 0)) + 1
 
 ## Lay the town out. The same town always comes out the same: the seed is the

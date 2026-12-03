@@ -68,6 +68,9 @@ func parse_arg(a: String) -> bool:
 	elif a.begins_with("--mptest="):
 		# two copies: --mptest=host, then --mptest=join on the same machine
 		_mp_role = a.substr(9)
+	elif a.begins_with("--mploadout="):
+		# two copies: --mploadout=host, then --mploadout=join
+		_lo_role = a.substr(12)
 	else:
 		return false
 	return true
@@ -1478,5 +1481,68 @@ func tick_eject(delta: float) -> void:
 		world.crew.eject()
 	if _ej_done and _ej_t > 34.0:
 		print("[eject] done")
+		world.get_tree().quit()
+#endregion
+
+
+#region --mploadout
+## Another player's aircraft carries the stores he chose in his hangar, not
+## what it comes with. Both ends fly an F-16 with a different choice (held in
+## memory only: the player's own loadouts file is not touched), and each looks
+## at the other's ghost.
+##   --preset=free:f16 --mploadout=host     then     --preset=free:f16 --mploadout=join
+var _lo_role := ""
+var _lo_step := 0
+var _lo_t := 0.0
+
+func _lo_pick(role: String) -> Array:
+	var out: Array = []
+	for st in Loadout.stations("f16"):
+		out.append(String(st[2]))
+	if role == "host":
+		out[0] = ""
+		out[2] = "agm65"
+		out[5] = "b83"
+	else:
+		out[1] = "hydra"
+		out[4] = "gbu32"
+	return out
+
+func tick_mploadout(_delta: float) -> void:
+	if _lo_role == "" or world.net == null or not world.running:
+		return
+	# wall clock: the copies run unthrottled, and the network does not
+	var now: float = Time.get_ticks_msec() / 1000.0
+	if _lo_step == 0:
+		_lo_step = 1
+		_lo_t = now
+		Loadout._loaded = true
+		Loadout._jets["f16"] = _lo_pick(_lo_role)
+		if _lo_role == "host":
+			world.net.host("f16")
+		else:
+			world.net.join("127.0.0.1", "f16")
+		print("[lo] %s: mine %s" % [_lo_role, str(Loadout.jet("f16"))])
+		return
+	if _lo_step == 1:
+		var want: Array = _lo_pick("join" if _lo_role == "host" else "host")
+		var expect: Array = want.filter(func(w): return String(w) != "")
+		for gid in world.net.ghosts:
+			var g: Variant = world.net.ghosts[gid]
+			if not is_instance_valid(g):
+				continue
+			var got: Array = []
+			for st in (g as Aircraft).stores:
+				got.append(String(st["weapon"]))
+			print("[lo] %s: ghost %d stores %s, expected %s" % [_lo_role, gid, str(got), str(expect)])
+			_lo_step = 2
+			print("[lo] %s RESULT: %s" % [_lo_role, "ok" if got == expect else "FAILED"])
+			_lo_t = now
+		if _lo_step == 1 and now - _lo_t > 40.0:
+			print("[lo] %s RESULT: FAILED -- no ghost in 40 s" % _lo_role)
+			_lo_step = 2
+			_lo_t = now
+	if _lo_step == 2 and now - _lo_t > (6.0 if _lo_role == "host" else 2.0):
+		world.net.leave()
 		world.get_tree().quit()
 #endregion

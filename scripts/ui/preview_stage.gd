@@ -10,8 +10,6 @@ extends CanvasLayer
 ## live in a transparent viewport laid over the right of the screen, so the
 ## planet stays behind it and nothing in the world has to be ready to look at.
 
-## Where the menu's panel ends on screen: the stage takes the rest.
-const PANEL_RIGHT := 760.0
 
 ## The turntable: what is on show is a child of this, scaled to fit.
 var turntable: Node3D
@@ -80,7 +78,7 @@ func _process(_dt: float) -> void:
 	if not cam.current:
 		cam.current = true
 	var vs: Vector2 = get_viewport().get_visible_rect().size
-	var left: float = minf(PANEL_RIGHT, vs.x * 0.5)
+	var left: float = minf(Menu.panel_right, vs.x * 0.6)
 	var want := Vector2(maxf(vs.x - left, 64.0), maxf(vs.y, 64.0))
 	_rect.position = Vector2(left, 0.0)
 	_rect.size = want

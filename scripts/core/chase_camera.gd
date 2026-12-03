@@ -55,6 +55,8 @@ var _wcam_live := false
 ## How far across to the round the view has come, and what the draw distance
 ## was before it went out there.
 var _wcam_blend := 1.0
+## How long the round now being ridden has been ridden, in real seconds.
+var _wcam_age := 0.0
 var _wcam_far_was := 0.0
 var _wcam_prev: Node3D = null
 var _wcam_hold := 0.0
@@ -261,6 +263,16 @@ func _process(delta: float) -> void:
 			_wcam_side = _carry(_wcam_side, wdir, wdir.cross(u), delta)
 			var side := _wcam_side
 			var want := wp - wdir * 20.0 * rs + side * 7.5 * rs + u * 5.5 * rs
+			# A bullet is picked up from straight behind it, the way it is
+			# going -- just high enough to see it against what it is flying at
+			# -- and only then drawn out to the side to show it in profile.
+			# Swung across from the shooter's eye it was seen side on from
+			# the start, and from in front of it when he was looking off its
+			# line.
+			_wcam_age = 0.0 if fresh else _wcam_age + delta
+			if rs < 0.05:
+				var behind := wp - wdir * 20.0 * rs + u * 2.5 * rs
+				want = behind.lerp(want, smoothstep(0.8, 2.0, _wcam_age))
 			# a bullet a metre and a half up rides at a few centimetres, so the
 			# floor that keeps a missile's boom out of the hillside is scaled
 			# to the ride rather than standing three metres over it
@@ -273,7 +285,12 @@ func _process(delta: float) -> void:
 			# direction of flight swings as the weapon guides, and the terrain
 			# floor snaps as the ground comes up under it.
 			var off := want - wp
-			if fresh:
+			if fresh and rs < 0.05:
+				_wcam_off = off
+				_wcam_look = wdir
+				_wcam_blend = 1.0
+				_wcam_far_was = far
+			elif fresh:
 				# Come across to the round rather than cutting to it. Snapping
 				# the pose the instant a store is released throws the view
 				# sideways and spins it round to the new heading in one frame,

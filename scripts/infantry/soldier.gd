@@ -182,11 +182,20 @@ func hit_radius() -> float:
 	return 0.9
 
 func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
-	var r: Vector2 = Firearm.body_hit(global_position, crouching, from, to)
+	# against him as he is drawn (`Pilot.bullet_hit`), the column only when
+	# there is no figure to ask
+	var r: Vector2 = body.bullet_hit(from, to) if is_instance_valid(body) and body.visible \
+		else Firearm.body_hit(global_position, crouching, from, to)
 	if r.x > 0.0:
-		_last_head = r.x > 1.5
+		_last_head = r.x > 2.0
 		_last_low = r.x < 0.9
+		_shot_now = true
 	return r
+
+## A round found him just now: the damage that follows is a round's, and he
+## falls whole from it (`Ragdoll.fall`). Explosions do not come through here.
+var _shot_now := false
+var _last_shot := false
 
 func eye() -> Vector3:
 	return global_position + Vector3(0.0, 1.15 if crouching else 1.68, 0.0)
@@ -215,6 +224,8 @@ func take_hit(amount: float, from: Node = null) -> void:
 		_last_head = false
 		return
 	last_cause = KillFeed.weapon_of(from)
+	_last_shot = _shot_now
+	_shot_now = false
 	if armour > 0.0:
 		var taken: float = minf(amount * 0.5, armour)
 		armour -= taken
@@ -250,7 +261,7 @@ func _die(killer: Node) -> void:
 	if is_instance_valid(killer) and killer is Node3D:
 		from_dir = (global_position - (killer as Node3D).global_position).normalized()
 	Ragdoll.fall(world, global_transform, vel, u[0], u[1], _last_amount, _last_head, _last_low,
-		from_dir)
+		from_dir, 16.0, body, _last_shot)
 	died.emit(self, killer if is_instance_valid(killer) else null, _last_head)
 	queue_free()
 
@@ -998,5 +1009,5 @@ func ghost_die(head: bool) -> void:
 	if is_instance_valid(arena) and arena.has_method("forget_ghost"):
 		arena.forget_ghost(self)
 	Ragdoll.fall(get_tree().current_scene, global_transform, Vector3.ZERO, u[0], u[1],
-		100.0, head, false, Vector3.ZERO)
+		100.0, head, false, Vector3.ZERO, 16.0, body)
 	queue_free()

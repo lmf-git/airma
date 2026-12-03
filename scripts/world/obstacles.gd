@@ -100,6 +100,8 @@ static func clear() -> void:
 	_squash.clear()
 	_wear.clear()
 	_rubble_of.clear()
+	_rubble_more.clear()
+	_heap_ids.clear()
 	_ent = PackedFloat32Array()
 	_laid = PackedFloat32Array()
 	_dead = PackedByteArray()
@@ -698,6 +700,46 @@ static func lift(id: int, dy: float) -> void:
 		_laid[b + 1] += dy
 		_laid[b + 4] -= dy
 
+## The face of structure `id` nearest the point `p` on it, as an outward
+## normal: its top, or whichever side `p` is furthest out toward.
+static func normal_at(id: int, p: Vector3) -> Vector3:
+	if id < 0 or id >= _dead.size():
+		return Vector3.ZERO
+	var b := id * STRIDE
+	if p.y >= _ent[b + 1] + _ent[b + 4] - 0.04:
+		return Vector3.UP
+	var c: float = _ent[b + 6]
+	var s: float = _ent[b + 7]
+	var dx: float = p.x - _ent[b]
+	var dz: float = p.z - _ent[b + 2]
+	var lx: float = dx * c + dz * s
+	var lz: float = -dx * s + dz * c
+	if absf(lx) - _ent[b + 3] > absf(lz) - _ent[b + 5]:
+		var sx: float = signf(lx) if lx != 0.0 else 1.0
+		return Vector3(c * sx, 0.0, s * sx)
+	var sz: float = signf(lz) if lz != 0.0 else 1.0
+	return Vector3(-s * sz, 0.0, c * sz)
+
+## Make a structure `h` tall, its foot where it is.
+static func set_height(id: int, h: float) -> void:
+	var b := id * STRIDE
+	_ent[b + 4] = h
+	_edited(id)
+	if b + 4 < _laid.size():
+		_laid[b + 4] = h
+
+## Move a whole structure up (or down, negative) by `dy`.
+static func move_y(id: int, dy: float) -> void:
+	var b := id * STRIDE
+	_ent[b + 1] += dy
+	_edited(id)
+	if b + 4 < _laid.size():
+		_laid[b + 1] += dy
+
+## How tall one structure is.
+static func height_of(id: int) -> float:
+	return _ent[id * STRIDE + 4]
+
 ## The height of one structure's roof, in the world.
 static func top_of(id: int) -> float:
 	var b := id * STRIDE
@@ -749,6 +791,13 @@ static func set_breakable(id: int, squash: float) -> void:
 ## Where a structure stood, a heap the height of what is drawn there now: low,
 ## on the ground, solid. It was nothing at all, so the wreck of a block was
 ## something you walked through and a round went through at knee height.
+##
+## A block's heap is drawn as a mound (`Scenery.Rubble`): its peak in the
+## middle, knee high at the edges. It was one box the height of the peak over
+## the whole footprint, so round the edges of the heap there was a wall of
+## air five metres high that stopped a round. Stepped now, each step below the
+## lumps drawn over it: low over all of it, higher over the middle, the peak
+## only in the middle.
 static func _leave_rubble(id: int, squash: float) -> void:
 	var b: int = id * STRIDE
 	var x: float = _ent[b]
@@ -762,13 +811,45 @@ static func _leave_rubble(id: int, squash: float) -> void:
 		h -= 0.4                         # the block sinks into its footprint
 	if h < 0.35:
 		return
-	var rid := add_box(Vector3(x, ground - 0.3, z), _ent[b + 3] * 1.04, h + 0.3,
-		_ent[b + 5] * 1.04, yaw_of(id))
-	_rubble_of[id] = rid
+	var yaw: float = yaw_of(id)
+	if whole <= 4.0 or h < 1.2:
+		# a prop pressed flat: the same height all over, as it is drawn
+		var rid := add_box(Vector3(x, ground - 0.3, z), _ent[b + 3] * 1.04, h + 0.3,
+			_ent[b + 5] * 1.04, yaw)
+		_rubble_of[id] = rid
+		_heap_ids[rid] = true
+		return
+	var more: Array = []
+	for step in [[0.95, 0.25], [0.68, 0.55]]:
+		var sid := add_box(Vector3(x, ground - 0.3, z), _ent[b + 3] * float(step[0]),
+			h * float(step[1]) + 0.3, _ent[b + 5] * float(step[0]), yaw)
+		more.append(sid)
+		_heap_ids[sid] = true
+	var rid2 := add_box(Vector3(x, ground - 0.3, z), _ent[b + 3] * 0.4, h + 0.3,
+		_ent[b + 5] * 0.4, yaw)
+	_rubble_of[id] = rid2
+	_heap_ids[rid2] = true
+	_rubble_more[id] = more
 
-## The heap a structure left, or -1.
+## The heap a structure left, or -1: its highest part, in the middle.
 static func rubble_of(id: int) -> int:
 	return int(_rubble_of.get(id, -1))
+
+## Every box that is part of some heap.
+static var _heap_ids := {}
+static var _rubble_more := {}
+static func is_rubble(id: int) -> bool:
+	return _heap_ids.has(id)
+
+## Take a structure's heap out of the field, all of it.
+static func clear_rubble(id: int) -> void:
+	var rid: int = rubble_of(id)
+	if rid >= 0:
+		remove(rid)
+	for sid in _rubble_more.get(id, []):
+		remove(int(sid))
+	_rubble_of.erase(id)
+	_rubble_more.erase(id)
 
 ## How much each breakable structure has been knocked about, against what it
 ## takes to bring it down: see `batter`.

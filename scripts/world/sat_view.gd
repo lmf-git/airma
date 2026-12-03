@@ -32,8 +32,6 @@ const MENU_ALT := 22_000_000.0
 const MENU_FOCUS_ALT := 12_000_000.0
 const MENU_SPIN := 0.035
 const MENU_GLIDE := 3.5
-## The share of the screen's half width the planet is moved right by.
-const MENU_SHIFT := 0.5
 const TILT_MAX := 1.25
 ## H in the view: the air, the cloud deck and the haze taken away, so the
 ## ground reads like a survey photograph rather than through thirty kilometres
@@ -168,7 +166,9 @@ func enter_menu() -> void:
 	heading = 0.0
 	tilt = 0.0
 	fov = 50.0
-	_shift = 0.0
+	# Where it will stay: right of the panel from the first frame. It began in
+	# the middle and slid over as the panel faded in, for no reason but that.
+	_shift = 1.0
 	current = true
 	(get_child(0) as CanvasLayer).visible = false
 	_place()
@@ -207,10 +207,7 @@ func _tick_menu(delta: float) -> void:
 		dir = _glide_from.slerp(_glide_to, e).normalized()
 	heading += delta * MENU_SPIN
 	_alt_s = exp(lerpf(log(_alt_s), log(alt), clampf(delta * 1.2, 0.0, 1.0)))
-	var want: float = 0.0
-	if is_instance_valid(menu_panel) and menu_panel.is_visible_in_tree():
-		want = clampf(menu_panel.modulate.a, 0.0, 1.0)
-	_shift = lerpf(_shift, smoothstep(0.0, 1.0, want), clampf(delta * 4.0, 0.0, 1.0))
+	_shift = 1.0
 	_place()
 
 func _unscale() -> void:
@@ -533,4 +530,7 @@ func _place() -> void:
 	if _shift > 0.001:
 		var vp: Vector2 = get_viewport().get_visible_rect().size
 		var t_half: float = tan(deg_to_rad(fov) * 0.5) * vp.x / maxf(vp.y, 1.0)
-		rotate_object_local(Vector3.UP, atan(MENU_SHIFT * t_half) * _shift)
+		# the middle of what the panel leaves: half its width right of centre,
+		# which is its width over the screen's as a share of the half width
+		var off: float = clampf(Menu.panel_right / maxf(vp.x, 1.0), 0.0, 0.8)
+		rotate_object_local(Vector3.UP, atan(off * t_half) * _shift)

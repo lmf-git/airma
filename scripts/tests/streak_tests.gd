@@ -906,7 +906,7 @@ func _run_streak_test() -> void:
 		heaps[int(Obstacles._rubble_of[k])] = true
 	var standing_solid := 0
 	for id in Obstacles.ids_in(Vector2(gz.x - 60, gz.z - 60), Vector2(gz.x + 60, gz.z + 60)):
-		if Obstacles.gone(id) or heaps.has(id):
+		if Obstacles.gone(id) or heaps.has(id) or Obstacles.is_rubble(id):
 			continue
 		var oc: Vector3 = Obstacles.centre_of(id)
 		if Vector2(oc.x - gz.x, oc.z - gz.z).length() < Killstreaks.TAC_LETHAL * 0.9 \

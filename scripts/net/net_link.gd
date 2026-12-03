@@ -108,7 +108,8 @@ func host(jet_id: String) -> bool:
 	my_id = 1
 	if my_name == "":
 		my_name = callsign()
-	roster[1] = {"jet": jet_id, "name": my_name, "team": abs_side}
+	roster[1] = {"jet": jet_id, "name": my_name, "team": abs_side,
+		"lo": Loadout.wire(jet_id)}
 	status = "hosting on port %d" % port
 	Sim.report("Hosting. Others join at %s" % join_address(), Sim.Ev.GOOD)
 	_open_port()
@@ -393,7 +394,7 @@ func _on_peer_joined(id: int) -> void:
 	_publish_weather.call_deferred()      # and the sky they are joining
 	for pid in roster:
 		rpc_id(id, "net_announce", pid, roster[pid]["jet"], roster[pid]["team"],
-			String(roster[pid].get("name", "P%d" % pid)))
+			String(roster[pid].get("name", "P%d" % pid)), roster[pid].get("lo", []))
 	# the AI roster was announced to whoever was connected at the time, so
 	# forget it and let the next publish describe the whole set again
 	_ai_seen.clear()
@@ -415,8 +416,9 @@ func _on_connected(jet_id: String) -> void:
 		print("[net] announcing self %d to server" % my_id)
 	if my_name == "":
 		my_name = callsign()
-	rpc("net_announce", my_id, jet_id, abs_side, my_name)
-	net_announce(my_id, jet_id, abs_side, my_name)
+	var lo: Array = Loadout.wire(jet_id)
+	rpc("net_announce", my_id, jet_id, abs_side, my_name, lo)
+	net_announce(my_id, jet_id, abs_side, my_name, lo)
 	ships.side_fleet()
 	ships.set_ghosts(true)
 
@@ -479,15 +481,19 @@ func net_objectives(labels: PackedStringArray, owners: PackedInt32Array,
 				a.apply_damage(1.0e6)
 
 @rpc("any_peer", "call_remote", "reliable")
-func net_announce(id: int, jet_id: String, team: int, nm := "") -> void:
+func net_announce(id: int, jet_id: String, team: int, nm := "", lo: Array = []) -> void:
+	# `lo` is the stores he chose in his hangar, station by station: his ghost
+	# carries those, not what the aircraft comes with (`Loadout`)
 	roster[id] = {"jet": jet_id, "team": team,
-		"name": nm if nm != "" else "P%d" % id}
+		"name": nm if nm != "" else "P%d" % id, "lo": lo}
 	if verbose:
 		print("[net] announce id=%d jet=%s from=%d roster=%d" % [
 			id, jet_id, multiplayer.get_remote_sender_id(), roster.size()])
-	# a different aircraft than the ghost is drawn as: built again as this one
+	# a different aircraft than the ghost is drawn as, or different stores on
+	# it: built again as this one
 	if id != my_id and ghosts.has(id) and is_instance_valid(ghosts[id]) \
-			and String((ghosts[id] as Node).get_meta("jet", jet_id)) != jet_id:
+			and (String((ghosts[id] as Node).get_meta("jet", jet_id)) != jet_id
+			or (ghosts[id] as Node).get_meta("lo", lo) != lo):
 		var old: Aircraft = ghosts[id]
 		var keep_xf := old.global_transform
 		ghosts.erase(id)
@@ -495,18 +501,18 @@ func net_announce(id: int, jet_id: String, team: int, nm := "") -> void:
 		old.queue_free()
 		# hidden until his next packet puts it somewhere: back on foot after a
 		# gunship there may be no more of them, and it hung in the sky
-		_make_ghost(id, jet_id, peer_team(id))
+		_make_ghost(id, jet_id, peer_team(id), lo)
 		if ghosts.has(id):
 			(ghosts[id] as Aircraft).global_transform = keep_xf
 	if id != my_id and not ghosts.has(id):
-		_make_ghost(id, jet_id, peer_team(id))
+		_make_ghost(id, jet_id, peer_team(id), lo)
 	elif id != my_id and is_instance_valid(ghosts[id]):
 		(ghosts[id] as Aircraft).team = peer_team(id)
 	if id != my_id and veh_ghosts.has(id) and is_instance_valid(veh_ghosts[id]):
 		(veh_ghosts[id] as Tank).team = peer_team(id)
 	if is_host and id != 1:
 		# relay to everyone else
-		rpc("net_announce", id, jet_id, team, String(roster[id]["name"]))
+		rpc("net_announce", id, jet_id, team, String(roster[id]["name"]), lo)
 	if id == 1 or id == my_id:
 		_recompute_side()
 	else:
@@ -519,15 +525,19 @@ func set_jet(jet_id: String) -> void:
 	if not active or not roster.has(my_id):
 		return
 	roster[my_id]["jet"] = jet_id
+	var lo: Array = Loadout.wire(jet_id)
+	roster[my_id]["lo"] = lo
 	var nm := String(roster[my_id].get("name", ""))
-	rpc("net_announce", my_id, jet_id, abs_side, nm)
+	rpc("net_announce", my_id, jet_id, abs_side, nm, lo)
 
-func _make_ghost(id: int, jet_id: String, team: int) -> void:
+func _make_ghost(id: int, jet_id: String, team: int, lo: Array = []) -> void:
 	if world == null:
 		return
 	var g := Aircraft.new()
+	g.loadout = lo
 	g.setup(jet_id)
 	g.set_meta("jet", jet_id)
+	g.set_meta("lo", lo)
 	# Another player's transport can be walked into when its ramp is down --
 	# it is offered to a man on foot for that and nothing else (see
 	# `Walker._scan` and `Crew.board`).
@@ -1458,7 +1468,7 @@ func set_side(s: int) -> void:
 		roster[my_id]["team"] = abs_side
 		if active:
 			rpc("net_announce", my_id, String(roster[my_id].get("jet", "")), abs_side,
-				String(roster[my_id].get("name", "")))
+				String(roster[my_id].get("name", "")), roster[my_id].get("lo", []))
 	_recompute_side()
 	roster_changed.emit()
 
