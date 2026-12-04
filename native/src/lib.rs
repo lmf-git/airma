@@ -30,6 +30,7 @@ mod chunk;
 mod cloud;
 mod discord;
 mod field;
+mod nav;
 mod index;
 mod raster;
 mod router;
@@ -1288,6 +1289,81 @@ impl Terra {
             Some(g) => g.distance(x as f32, z as f32, far as f32) as f64,
             None => far,
         }
+    }
+
+    // --------------------------------------------------------- route planning
+    // See nav.rs: routes across the whole map, found on the pool.
+
+    /// The obstacle field whole (`Obstacles._ent`, `_dead`), and where it
+    /// changed since last time (x0, z0, x1, z1 each); `all` to look again at
+    /// everything.
+    #[func]
+    fn nav_set_boxes(&self, ent: PackedFloat32Array, dead: PackedByteArray,
+            rects: PackedFloat32Array, all: bool) {
+        nav::set_boxes(ent.as_slice().to_vec(), dead.as_slice(), rects.as_slice(), all);
+    }
+
+    /// The bridge decks: an Array of PackedVector2Array, and an Array of
+    /// PackedByteArray, one per deck, 1 where a segment has come down.
+    #[func]
+    fn nav_set_decks(&self, lines: Array<Variant>, cuts: Array<Variant>) {
+        let mut ls = Vec::new();
+        let mut cs = Vec::new();
+        for i in 0..lines.len() {
+            let pl: PackedVector2Array = lines.at(i).try_to().unwrap_or_default();
+            ls.push(pl.as_slice().iter().map(|p| [p.x, p.y]).collect::<Vec<_>>());
+            let cb: PackedByteArray = if i < cuts.len() {
+                cuts.at(i).try_to().unwrap_or_default()
+            } else {
+                PackedByteArray::new()
+            };
+            cs.push(cb.as_slice().iter().map(|b| *b != 0).collect::<Vec<_>>());
+        }
+        nav::set_decks(ls, cs);
+    }
+
+    /// Forget every cost tile: the chart moved or the world was built again.
+    #[func]
+    fn nav_reset(&self) {
+        nav::reset();
+    }
+
+    /// Find a ground route on the pool, for `who` 0 (on foot) or 1 (wheels).
+    #[func]
+    fn nav_ground(&self, id: i64, who: i64, from: Vector3, to: Vector3) {
+        nav::request_ground(id, who.clamp(0, 1) as usize, from.x, from.z, to.x, to.z);
+    }
+
+    /// Find an air route on the pool: `threats` is x, z, radius each.
+    #[func]
+    fn nav_air(&self, id: i64, from: Vector3, to: Vector3, agl: f64, climb: f64,
+            threats: PackedFloat32Array) {
+        nav::request_air(id, from.x, from.z, to.x, to.z, agl as f32, climb as f32,
+            threats.as_slice().to_vec());
+    }
+
+    /// The routes finished since last asked: [id, points, reached, ms] each.
+    #[func]
+    fn nav_take(&self) -> Array<Variant> {
+        let mut out = Array::<Variant>::new();
+        for d in nav::take() {
+            let pts: Vec<Vector3> = d.pts.iter().map(|p| Vector3::new(p[0], p[1], p[2])).collect();
+            let mut e = Array::<Variant>::new();
+            e.push(&d.id.to_variant());
+            e.push(&PackedVector3Array::from(pts.as_slice()).to_variant());
+            e.push(&d.reached.to_variant());
+            e.push(&(d.ms as f64).to_variant());
+            out.push(&e.to_variant());
+        }
+        out
+    }
+
+    /// Ground route now, on this thread, for a test that wants to time it.
+    #[func]
+    fn nav_ground_now(&self, who: i64, from: Vector3, to: Vector3) -> PackedVector2Array {
+        let (pts, _) = nav::ground_route(who.clamp(0, 1) as usize, from.x, from.z, to.x, to.z);
+        let v: Vec<Vector2> = pts.iter().map(|p| Vector2::new(p[0], p[1])).collect();
+        PackedVector2Array::from(v.as_slice())
     }
 
     /// The same, for a whole batch of points at once.

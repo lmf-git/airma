@@ -650,11 +650,39 @@ func _arrived(within: float) -> bool:
 
 func _set_goal(at: Vector3) -> void:
 	_goal = at
+	_path_i = 0
+	_repath = randf_range(2.0, 3.2)
+	# Off the street fight's own grid -- a goal out of town, or a man who has
+	# walked out of it -- the route is the map-wide one, which comes back in a
+	# frame or two: until it does he heads straight for it.
+	if Nav.current != null and arena != null and arena.has_method("covers") \
+			and not (arena.covers(global_position) and arena.covers(at)):
+		if _far_req < 0 or _far_goal.distance_to(at) > 8.0:
+			if _far_req >= 0:
+				Nav.current.cancel(_far_req)
+			_far_goal = at
+			_path = PackedVector2Array([Vector2(at.x, at.z)])
+			_far_req = Nav.current.route(Nav.FOOT, global_position, at, _far_route)
+		return
 	var _pp := Sim.prof_at()
 	_path = arena.path(global_position, at)
 	Sim.prof_end(&"ai.path", _pp)
+
+## A map-wide route, asked for when the goal was off the fight's grid.
+var _far_req := -1
+var _far_goal := Vector3.INF
+
+func _far_route(pts: PackedVector3Array, _ok: bool) -> void:
+	_far_req = -1
+	if not is_instance_valid(self) or _goal == Vector3.INF or _goal.distance_to(_far_goal) > 8.0:
+		return
+	var p2 := PackedVector2Array()
+	for p in pts:
+		p2.append(Vector2(p.x, p.z))
+	if p2.is_empty():
+		p2.append(Vector2(_goal.x, _goal.z))
+	_path = p2
 	_path_i = 0
-	_repath = randf_range(2.0, 3.2)
 
 # ------------------------------------------------------------------- movement
 func _move(delta: float) -> void:

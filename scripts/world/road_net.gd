@@ -197,7 +197,45 @@ const RAMP_HALF := 20.0
 ## width at its widest, 31 m, and its side slope.
 const RAMP_HEAD := 40.0
 var _deck_src: Array = []
-var _deck_idx: Array = []           # {lo, hi, pts, ys, ramps}
+var _deck_idx: Array = []           # {lo, hi, pts, ys, ramps, laps, bi}
+
+## The deck segments that have come down: Vector2i(bridge, segment) -> true,
+## the segment from station `segment` to the next. A crater under a pier or an
+## abutment drops the spans it held (`Scenery.undermine_bridges`), and nothing
+## stands on them, drives over them or is kept out from under them after.
+var deck_cuts: Dictionary = {}
+## Counts the cuts, for whatever keeps its own picture of the decks (the deck
+## bodies in `Obstacles`) to know to look again.
+var cut_gen := 0
+
+## Every deck standing again: the world is being built afresh.
+func clear_cuts() -> void:
+	if deck_cuts.is_empty():
+		return
+	deck_cuts.clear()
+	cut_gen += 1
+
+func is_cut(bi: int, seg: int) -> bool:
+	return not deck_cuts.is_empty() and deck_cuts.has(Vector2i(bi, seg))
+
+## Segments `i0` to `i1` of bridge `bi` down -- and the same stretch of any
+## other bridge drawn in the same place (two roads welded onto one alignment
+## each came back with the span: see `Scenery._build_structures`).
+func cut_deck(bi: int, i0: int, i1: int) -> void:
+	var pts: PackedVector2Array = road_bridges[bi].get("pts", PackedVector2Array())
+	for k in range(i0, i1 + 1):
+		deck_cuts[Vector2i(bi, k)] = true
+	for bj in road_bridges.size():
+		if bj == bi:
+			continue
+		var other: PackedVector2Array = road_bridges[bj].get("pts", PackedVector2Array())
+		for s in other.size() - 1:
+			var m: Vector2 = (other[s] + other[s + 1]) * 0.5
+			for k2 in range(i0, i1 + 1):
+				if k2 + 1 < pts.size() and seg_dist(m, pts[k2], pts[k2 + 1]) < 3.0:
+					deck_cuts[Vector2i(bj, s)] = true
+					break
+	cut_gen += 1
 const CORR_CELL := 64.0
 
 ## Every corridor leg, and which cells of a coarse grid each one touches.
@@ -908,7 +946,8 @@ static func _lap_dy(laps: PackedFloat32Array, at: int, across: float) -> float:
 func _index_bridge_decks() -> void:
 	_deck_src = road_bridges
 	_deck_idx = []
-	for br in road_bridges:
+	for bi in road_bridges.size():
+		var br: Dictionary = road_bridges[bi]
 		var pts: PackedVector2Array = br.get("pts", PackedVector2Array())
 		var ys: PackedFloat32Array = br.get("ys", PackedFloat32Array())
 		if pts.size() < 2 or ys.size() != pts.size():
@@ -951,7 +990,7 @@ func _index_bridge_decks() -> void:
 				var dy: float = got[k] + 0.03 - top if got.size() > k else 0.0
 				laps.append(clampf(dy, -BRIDGE_STEP, BRIDGE_STEP))
 		_deck_idx.append({"lo": lo, "hi": hi, "pts": pts, "ys": ys, "ramps": ramps,
-			"laps": laps})
+			"laps": laps, "bi": bi})
 
 ## Build the deck index now, on this thread, so that workers can read it. It is
 ## otherwise built by whoever asks first, and two workers asking at once would
@@ -1030,6 +1069,8 @@ func bridge_headroom(x: float, z: float, r: float, ground := NAN, banks := true)
 			var t: float = clampf((q - a2).dot(dir), 0.0, a2.distance_to(c2))
 			if q.distance_to(a2 + dir * t) > BRIDGE_HALF + r:
 				continue
+			if is_cut(int(b["bi"]), i):
+				continue
 			if is_nan(ground):
 				ground = Sim.height_at(x, z)
 			var f: float = clampf((t - a.distance_to(a2)) / run, 0.0, 1.0)
@@ -1070,6 +1111,8 @@ func bridge_floor(x: float, z: float, y_ref: float) -> float:
 				continue
 			var off: float = absf((q - a2).dot(Vector2(-dir.y, dir.x)))
 			if off > BRIDGE_HALF:
+				continue
+			if is_cut(int(b["bi"]), i):
 				continue
 			# along the station-to-station profile, as the deck is drawn
 			var f: float = clampf((t - (a.distance_to(a2))) / run, 0.0, 1.0)

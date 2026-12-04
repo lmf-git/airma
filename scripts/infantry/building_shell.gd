@@ -208,6 +208,82 @@ func blast(at: Vector3, r: float) -> int:
 		_settle()
 	return gone
 
+## The ground has gone from under part of it: a crater `r` across at `at`.
+## Every bay of the ground floor standing over the hole goes -- walls and
+## partitions -- and with them whatever of the building they held up, as
+## `_settle` finds it. A hole under the middle and none of the walls holds
+## nothing up and takes nothing down.
+func undermine(at: Vector3, r: float) -> int:
+	if Obstacles.gone(block_id) or storeys.is_empty():
+		return 0
+	var lp: Vector3 = frame.affine_inverse() * at
+	if absf(lp.x) > half.x + r or absf(lp.z) > half.y + r:
+		return 0
+	var world: Node = get_tree().current_scene
+	var gone := 0
+	var s: Dictionary = storeys[0]
+	for p in s["parts"]:
+		if not bool(p[3]) or not (String(p[4]) in ["wall", "inner"]):
+			continue
+		var mid: Vector3 = p[1]
+		var size: Vector3 = p[0]
+		# across the ground only: how far the hole is from the foot of the bay
+		var d: Vector2 = (Vector2(lp.x, lp.z) - Vector2(mid.x, mid.z)).abs() \
+			- Vector2(size.x, size.z) * 0.5
+		if Vector2(maxf(d.x, 0.0), maxf(d.y, 0.0)).length() > r * 0.85:
+			continue
+		p[3] = false
+		gone += 1
+		if int(p[2]) >= 0:
+			Obstacles.remove(int(p[2]))
+		if randf() < 0.5:
+			_rubble(world, size, mid, Vector3(lp.x, mid.y, lp.z))
+	if gone > 0:
+		# what is over the ground floor is what it is holding up: it has to
+		# be there to be held up, or to come down
+		ensure_upper()
+		# A face that has lost most of its footing cannot stand on the rest:
+		# that side goes, and the building with it.
+		if _worst_face() >= FACE_GIVE:
+			for p in s["parts"]:
+				if bool(p[3]) and String(p[4]) in ["wall", "inner"]:
+					p[3] = false
+					if int(p[2]) >= 0:
+						Obstacles.remove(int(p[2]))
+		_draw(0)
+		Effects.wake_debris(frame, half, -1.0)
+		_settle()
+	return gone
+
+## Share of one face's ground floor wall gone that brings a building down.
+const FACE_GIVE := 0.6
+
+## The most of any one face of the ground floor that has gone, 0 to 1.
+func _worst_face() -> float:
+	var all := {}
+	var lost := {}
+	for p in (storeys[0] as Dictionary)["parts"]:
+		if String(p[4]) != "wall":
+			continue
+		var mid: Vector3 = p[1]
+		var size: Vector3 = p[0]
+		var face := ""
+		if absf(mid.z) > half.y - 1.0:
+			face = "z+" if mid.z > 0.0 else "z-"
+		elif absf(mid.x) > half.x - 1.0:
+			face = "x+" if mid.x > 0.0 else "x-"
+		else:
+			continue
+		var a: float = maxf(size.x, size.z) * size.y
+		all[face] = float(all.get(face, 0.0)) + a
+		if not bool(p[3]):
+			lost[face] = float(lost.get(face, 0.0)) + a
+	var worst := 0.0
+	for f in all:
+		if float(all[f]) > 0.0:
+			worst = maxf(worst, float(lost.get(f, 0.0)) / float(all[f]))
+	return worst
+
 ## Distance from `p` to a box of `size` about `mid`, all in the building's frame.
 static func _dist(p: Vector3, size: Vector3, mid: Vector3) -> float:
 	var d: Vector3 = (p - mid).abs() - size * 0.5

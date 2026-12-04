@@ -306,6 +306,14 @@ func _ready() -> void:
 	obstacles = Obstacles.new()
 	obstacles.name = "Obstacles"
 	add_child(obstacles)
+	var craters := Craters.new()
+	craters.name = "Craters"
+	craters.terrain = terrain
+	add_child(craters)
+	# routes across the whole map, for everything the AI moves: see `Nav`
+	var nav := Nav.new()
+	nav.name = "Nav"
+	add_child(nav)
 	# Where the painted ground box can sit: the middle of each settlement
 	# cluster. Only one of them is ever near you, and they are a hundred and
 	# thirty kilometres apart at the closest.
@@ -1570,6 +1578,9 @@ func _spawn_tank(at: Vector3, yaw: float, team: int, kind := "m1a2") -> Tank:
 	t.global_transform = Tank.ground_pose(spot, yaw, t.rest_height())
 	t.dismount_requested.connect(crew.leave_tank)
 	_reset_interp.call_deferred(t)
+	# an anti-satellite launcher needs something up there to be for
+	if t.vclass() == "asat" and Sim.census("satellites") == 0 and country_bases != null:
+		country_bases.launch_constellation()
 	return t
 
 

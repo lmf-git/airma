@@ -32,6 +32,8 @@ static var _mesh: ArrayMesh = null
 func _ready() -> void:
 	add_to_group("hittable")
 	add_to_group("barrels")
+	# shootable, but nobody's: no sensor locks on it or boxes it as a target
+	add_to_group("no_lock")
 	if _mesh == null:
 		_mesh = _build_mesh()
 	var mi := MeshInstance3D.new()

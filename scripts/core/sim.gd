@@ -1399,17 +1399,17 @@ func height_at(x: float, z: float) -> float:
 		# levelled into it and got back the elevation it was trying to choose.
 		var fl: int = _ground_flags()
 		if fl == G_ALL:
-			return _deck_top(native.ground_globe(x, z), x, z)
-		return _deck_top(native.ground_globe_flags(x, z, fl), x, z)
-	return _deck_top(native.ground(x, z, _ground_flags()), x, z) - planet_drop(x, z)
+			return _deck_top(native.ground_globe(x, z) + Craters.dip(x, z), x, z)
+		return _deck_top(native.ground_globe_flags(x, z, fl) + Craters.dip(x, z), x, z)
+	return _deck_top(native.ground(x, z, _ground_flags()) + Craters.dip(x, z), x, z) - planet_drop(x, z)
 
 ## The ground as the terrain mesh draws it, which is now `height_at` everywhere:
 ## walled ramps in towns are drawn as terrain like any other bank. What
 ## something drawn down to the ground -- an abutment, a wall -- has to reach.
 func drawn_height_at(x: float, z: float) -> float:
 	if globe:
-		return native.ground_globe_flags(x, z, G_ALL | G_DRAWN)
-	return native.ground(x, z, G_ALL | G_DRAWN) - planet_drop(x, z)
+		return native.ground_globe_flags(x, z, G_ALL | G_DRAWN) + Craters.dip(x, z)
+	return native.ground(x, z, G_ALL | G_DRAWN) + Craters.dip(x, z) - planet_drop(x, z)
 
 ## Ground height in the flat frame -- the height a surveyor works in, taken from
 ## the local horizontal rather than from world level. On a sphere the two part

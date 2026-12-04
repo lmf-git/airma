@@ -19,6 +19,8 @@ var patrol_t := -1.0
 ## Called up from out of town and on its way in: flying, not fighting, and
 ## its time on station not yet started.
 var inbound := false
+## The way in, from `Nav`: see `AirLeg`.
+var leg := AirLeg.new()
 ## Close enough to the fight to count as there.
 const ON_STATION := 500.0
 ## How low it runs in.
@@ -72,9 +74,12 @@ func _pilot(delta: float) -> void:
 			# over the tallest thing under it and on the way -- ground, roofs,
 			# pylons -- not just the ground: run in at roof height it flew into
 			# the first pylon on the line
-			var want_h: float = _floor_ahead() + NAP_AGL
+			# and round the other side's air defences, over the passes rather
+			# than straight at the town through the valley a site is sitting in
+			var via: Vector3 = leg.point(global_position, home, team, NAP_AGL, 0.35, 250.0, delta)
+			var want_h: float = maxf(_floor_ahead() + NAP_AGL, via.y if via != home else -1e9)
 			var low: bool = global_position.y < want_h - 30.0
-			_fly(home, want_h, 30.0 if low else 58.0, delta)
+			_fly(via if flat > 1500.0 else home, want_h, 30.0 if low else 58.0, delta)
 			return
 		inbound = false
 		Sim.report("%s on station for %d seconds — it hunts on its own" % [name, int(patrol_t)],

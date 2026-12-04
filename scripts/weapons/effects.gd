@@ -635,6 +635,7 @@ class Pool extends MeshInstance3D:
 
 	func _ready() -> void:
 		Effects._pools += 1
+		add_to_group("pools")
 		# One disc for all of them: they were a mesh and a material each,
 		# identical down to the colour.
 		if Effects.pool_mesh == null:
@@ -732,6 +733,9 @@ static func blood(world: Node, pos: Vector3) -> void:
 ## column with a cap on it. Scaled off the lethal radius so a bigger weapon
 ## genuinely looks bigger.
 static func nuke(world: Node, pos: Vector3, lethal: float) -> void:
+	# The hole it leaves -- whichever way it came: a killstreak, a missile's
+	# warhead, an ICBM's. Each called this and none dug anything.
+	Craters.nuke(pos, lethal)
 	if world == null or not is_instance_valid(world):
 		return
 	var flash := OmniLight3D.new()
@@ -846,6 +850,8 @@ static func explosion(world: Node, pos: Vector3, radius: float, smoke := true,
 	TownSet.rig_blast(pos, maxf((breach if shell else radius) * 0.8, 2.0))
 	TownSet.facade_blast(pos, breach if shell else radius * 0.75)
 	_blast_infantry(world, pos, maxf(radius * 0.8, 5.0))
+	# and the ground it went off on, and whatever stood on that
+	Craters.blast(pos, radius)
 	# anything standing inside the blast comes down
 	if flatten and Scenery.current != null and is_instance_valid(Scenery.current) and radius > 5.0:
 		var flattened := Scenery.current.damage_area(pos, breach * 2.0, true) if shell \

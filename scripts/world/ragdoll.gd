@@ -343,6 +343,7 @@ func spawn_from(xf: Transform3D, velocity: Vector3) -> void:
 	set_meta("spawn_vel", velocity)
 
 func _ready() -> void:
+	add_to_group("ragdolls")
 	var xf: Transform3D = get_meta("spawn_xf", Transform3D.IDENTITY)
 	var vel: Vector3 = get_meta("spawn_vel", Vector3.ZERO)
 	global_transform = Transform3D(Basis(), xf.origin)
@@ -453,3 +454,16 @@ func _bleed() -> void:
 	if (calm or not lost.is_empty()) and bodies.has("torso") \
 			and is_instance_valid(bodies["torso"]):
 		Effects.blood_pool(get_parent(), (bodies["torso"] as Node3D).global_position, 1.2)
+
+## The ground under him has gone down (a crater: `Craters._settle`): his
+## patch of floor goes down with it, and he is woken to fall onto it.
+func ground_dropped(drop: Callable) -> void:
+	for c in get_children():
+		if c is StaticBody3D and (c as StaticBody3D).collision_layer == _floor_bit:
+			var p: Vector3 = (c as StaticBody3D).global_position
+			var d: float = drop.call(p.x, p.z)
+			if d < -0.02:
+				(c as StaticBody3D).global_position.y += d
+	for b in bodies.values():
+		if b is RigidBody3D:
+			(b as RigidBody3D).sleeping = false

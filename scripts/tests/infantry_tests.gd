@@ -36,6 +36,13 @@ func parse_arg(a: String) -> bool:
 		_rig_test = true
 	elif a == "--facadetest":
 		_facade_test = true
+	elif a == "--cratertest":
+		_cr_test = true
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--cratershot="):
+		_cr_test = true
+		_rig_shot = a.substr(13)
+		world.street_fight.skip_deploy = true
 	elif a == "--shelltest":
 		_st_test = true
 		world.street_fight.skip_deploy = true
@@ -1872,6 +1879,332 @@ func _run_facade_test() -> void:
 	await _rig_photo(eye + out_n * 6.0, fr * Vector3(0, 1.0, 0), "facade_heap")
 	print("[facade] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
 	world.get_tree().quit()
+
+#region --cratertest
+## Holes in the ground and what they take with them: a 105 in the street
+## leaves a crater you stand in, drawn, with no road painted in it; one under
+## the side of a block brings its walls down; the clutter and the trees in one
+## go and do not come back; a building with no walls of its own to lose comes
+## down whole. --preset=cqb:foot --cqbtown=1 --cratertest (--cratershot=DIR)
+var _cr_test := false
+
+func tick_crater_test() -> void:
+	if not _cr_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_cr_test = false
+	_run_crater_test()
+
+func _run_crater_test() -> void:
+	var bad: Array = []
+	var ts: TownSet = world.cqb.dressing
+	var c := Vector3(world.cqb.centre.x, 0.0, world.cqb.centre.y)
+	# 1. a 105 in the open street near the middle
+	var spot := Vector3.INF
+	for k in 200:
+		var p := c + Vector3(randf_range(-60, 60), 0, randf_range(-60, 60))
+		p.y = Sim.height_at(p.x, p.z)
+		if Obstacles.blocks(p + Vector3(0, 0.5, 0), 8.0) < 0 and not Craters.in_any(p.x, p.z, 10.0) \
+				and Sim.roads.bridge_floor(p.x, p.z, p.y + 3.0) < p.y:
+			spot = p
+			break
+	if spot == Vector3.INF:
+		print("[crater] RESULT: SKIPPED -- no open ground in the town")
+		world.get_tree().quit()
+		return
+	var g0: float = Sim.height_at(spot.x, spot.z)
+	var d0: float = Terrain.drawn_ground(spot.x, spot.z, spot + Vector3(0, 30, 0))
+	var n0: int = Craters.dug
+	await _rig_photo(spot + Vector3(14, 9, 14), spot, "crater_before")
+	Effects.explosion(world, spot + Vector3(0, 0.6, 0), 22.0)
+	for k in 30:
+		await world.get_tree().process_frame
+	var g1: float = Sim.height_at(spot.x, spot.z)
+	var d1: float = Terrain.drawn_ground(spot.x, spot.z, spot + Vector3(0, 30, 0))
+	var patch: bool = false
+	for cr in Craters.list:
+		if is_instance_valid(cr[Craters.MI]) and (cr[Craters.MI] as MeshInstance3D).visible:
+			patch = true
+	var cut: int = int(world.terrain._mat.get_shader_parameter("crater_n"))
+	print("[crater] 105 in the street: %d dug, ground %.2f -> %.2f m, drawn %.2f -> %.2f m, patch %s, terrain holes %d" % [
+		Craters.dug - n0, g0, g1, d0, d1, str(patch), cut])
+	if Craters.dug == n0:
+		bad.append("no crater dug")
+	if g0 - g1 < 0.8:
+		bad.append("the ground went down only %.2f m" % (g0 - g1))
+	if d0 - d1 < 0.8:
+		bad.append("the drawn ground went down only %.2f m" % (d0 - d1))
+	if not patch or cut < 1:
+		bad.append("the crater is not drawn")
+	await _rig_photo(spot + Vector3(14, 9, 14), spot, "crater_105")
+	await _rig_photo(spot + Vector3(0.5, 40, 0.5), spot, "crater_105_top")
+	# 2. under the side of a block
+	var shell: BuildingShell = null
+	for h in ts._hollowed:
+		if (h as Array).size() > 6 and is_instance_valid(h[6]) \
+				and Obstacles.top_of((h[6] as BuildingShell).block_id) - (h[6] as BuildingShell).frame.origin.y > 9.0:
+			shell = h[6]
+			break
+	if shell != null:
+		var fr: Transform3D = shell.frame
+		var side: Vector3 = fr * Vector3(0, 0, shell.half.y + 1.0)
+		side.y = Sim.height_at(side.x, side.z)
+		shell.ensure_upper()
+		var n_st: int = shell.storeys.size()
+		var id: int = shell.block_id
+		Craters.dig(side, maxf(shell.half.x * 0.9, 6.0), 3.0)
+		for k in Engine.physics_ticks_per_second * 14:
+			await world.get_tree().physics_frame
+		var after: String = "DOWN" if Obstacles.gone(id) else "%d storeys" % (shell.storeys.size() if is_instance_valid(shell) else 0)
+		print("[crater] a crater under the front of a %d storey block: %s" % [n_st, after])
+		if not Obstacles.gone(id) and is_instance_valid(shell) and shell.storeys.size() >= n_st:
+			bad.append("a block with the ground gone from under its front stood")
+		await _rig_photo(side + fr.basis.z * 30.0 + Vector3(0, 12, 0), side + Vector3(0, 4, 0), "crater_block")
+	# 3. the clutter: a prop, dug under, gone, and not set out again
+	var prop: MeshInstance3D = null
+	for id2 in ts._box_mesh.keys():
+		var m: Variant = (ts._box_mesh[id2] as Array)[0]
+		if is_instance_valid(m) and not Craters.in_any((m as Node3D).global_position.x, (m as Node3D).global_position.z, 4.0):
+			prop = m
+			break
+	if prop != null:
+		var pp: Vector3 = prop.global_position
+		var ids: Array = []
+		for id3 in ts._box_mesh.keys():
+			if (ts._box_mesh[id3] as Array)[0] == prop:
+				ids.append(id3)
+		Craters.dig(Vector3(pp.x, Sim.height_at(pp.x, pp.z), pp.z), 3.0, 1.0)
+		await world.get_tree().process_frame
+		var boxes_left := 0
+		for id4 in ids:
+			if not Obstacles.gone(int(id4)):
+				boxes_left += 1
+		var again: bool = ts._room(pp.x, pp.z, 1.5)
+		print("[crater] a prop dug under: drawn %s, boxes left %d, room for another there %s" % [
+			str(is_instance_valid(prop) and not prop.is_queued_for_deletion()), boxes_left, str(again)])
+		if is_instance_valid(prop) and not prop.is_queued_for_deletion():
+			bad.append("the prop in a crater is still drawn")
+		if boxes_left > 0:
+			bad.append("the prop in a crater is still solid")
+		if again:
+			bad.append("a town set up again would put something in the crater")
+	# 4. the trees: the nearest standing one to the town, dug under
+	var tree_at := Vector3.INF
+	var tree_mmi: MultiMeshInstance3D = null
+	var tree_i := -1
+	var bt: Vector3 = Sim.world_to_boot(c)
+	var tbest := INF
+	for ch in world.scenery.get_children():
+		if not world.scenery._nature_xf.has(ch) or not (String(ch.name).begins_with("tree_") or String(ch.name).begins_with("pine_")):
+			continue
+		var xs0: Array = world.scenery._nature_xf[ch]
+		for i in xs0.size():
+			var o: Vector3 = (xs0[i] as Transform3D).origin
+			var dd: float = Vector2(o.x - bt.x, o.z - bt.z).length()
+			if dd < tbest and (xs0[i] as Transform3D).basis.get_scale().x > 0.01:
+				tbest = dd
+				tree_mmi = ch
+				tree_i = i
+				tree_at = o
+	if tree_mmi != null:
+		var w: Vector3 = Sim.boot_to_world(tree_at)
+		Craters.dig(Vector3(w.x, Sim.height_at(w.x, w.z), w.z), 2.5, 0.8)
+		var sc: float = ((world.scenery._nature_xf[tree_mmi] as Array)[tree_i] as Transform3D).basis.get_scale().x
+		print("[crater] a tree %.0f m from town dug under: scale now %.3f" % [tbest, sc])
+		if sc > 0.01:
+			bad.append("the tree in a crater still stands")
+	# 5. a building with no walls of its own: dug under its middle
+	var whole := -1
+	for id5 in Obstacles.ids_in(Vector2(c.x - 1500, c.z - 1500), Vector2(c.x + 1500, c.z + 1500)):
+		if Obstacles._squash.has(id5) and not Obstacles._shelled.has(id5) and not Obstacles.is_rubble(id5) \
+				and minf(Obstacles.half_of(id5).x, Obstacles.half_of(id5).y) > 3.0 \
+				and Obstacles.centre_of(id5).y < Sim.height_at(Obstacles.centre_of(id5).x, Obstacles.centre_of(id5).z) + 1.0:
+			whole = id5
+			break
+	if whole >= 0:
+		var wc: Vector3 = Obstacles.centre_of(whole)
+		Craters.dig(Vector3(wc.x, Sim.height_at(wc.x, wc.z), wc.z), maxf(Obstacles.half_of(whole).x, 4.0), 2.0)
+		print("[crater] a building (%.0f x %.0f) dug under: %s, heap %d" % [Obstacles.half_of(whole).x * 2.0,
+			Obstacles.half_of(whole).y * 2.0, "DOWN" if Obstacles.gone(whole) else "standing", Obstacles.rubble_of(whole)])
+		if not Obstacles.gone(whole):
+			bad.append("a building over a crater still stands")
+	else:
+		print("[crater] no building without walls of its own near the town")
+	# 6. a barrage: what a gunship's forty does to the frame, a crater a round
+	Sim.profiling = true
+	var t_dig := 0
+	var worst_dig := 0
+	var frames: Array = []
+	var last: int = Time.get_ticks_usec()
+	for k in 100:
+		var p2 := c + Vector3(randf_range(-110, 110), 0, randf_range(-110, 110))
+		p2.y = Sim.height_at(p2.x, p2.z) + 0.3
+		var t0: int = Time.get_ticks_usec()
+		Effects.explosion(world, p2, 9.0, false, true, 2.25)
+		var dt: int = Time.get_ticks_usec() - t0
+		t_dig += dt
+		worst_dig = maxi(worst_dig, dt)
+		Sim.prof_reset()
+		await world.get_tree().process_frame
+		var now: int = Time.get_ticks_usec()
+		frames.append(now - last)
+		if now - last > 40000:
+			var parts := PackedStringArray()
+			for r in Sim.prof_report().slice(0, 5):
+				parts.append("%s %.1f" % [String(r[0]), float(r[1]) * 0.001])
+			print("[crater]   slow frame %.1f ms (explosion %.1f ms): %s" % [(now - last) / 1000.0, dt / 1000.0, ", ".join(parts)])
+		last = now
+	for k in 60:
+		Sim.prof_reset()
+		await world.get_tree().process_frame
+		var now2: int = Time.get_ticks_usec()
+		if now2 - last > 40000:
+			var parts2 := PackedStringArray()
+			for r in Sim.prof_report().slice(0, 5):
+				parts2.append("%s %.1f" % [String(r[0]), float(r[1]) * 0.001])
+			print("[crater]   slow frame after %.1f ms: %s" % [(now2 - last) / 1000.0, ", ".join(parts2)])
+		frames.append(now2 - last)
+		last = now2
+	frames.sort()
+	print("[crater] 100 forty-mm bursts: %d craters now, explosion %.2f ms mean, %.1f ms worst; frames median %.1f ms, worst %.1f ms" % [
+		Craters.list.size(), t_dig / 100000.0, worst_dig / 1000.0, frames[frames.size() >> 1] / 1000.0, frames[-1] / 1000.0])
+	var t1: int = Time.get_ticks_usec()
+	for k in 20000:
+		Sim.height_at(c.x + randf_range(-100, 100), c.z + randf_range(-100, 100))
+	print("[crater] height_at with craters about: %.2f us a call" % ((Time.get_ticks_usec() - t1) / 20000.0))
+	# 7. a tactical nuke on the ground, then a strategic one well away
+	for nk in [[Killstreaks.TAC_LETHAL, Vector3(260, 0, 140)], [Killstreaks.STRAT_LETHAL, Vector3(-2600, 0, -1800)]]:
+		var lethal: float = nk[0]
+		var np: Vector3 = c + (nk[1] as Vector3)
+		if lethal < 300.0:
+			# on the biggest block standing near there, so there is a town to
+			# flatten under it
+			var big := 0.0
+			for id in Obstacles._ids_in(Vector2(np.x - 150, np.z - 150), Vector2(np.x + 150, np.z + 150)):
+				if Obstacles._dead[id] != Obstacles.LIVE:
+					continue
+				var bb: int = id * Obstacles.STRIDE
+				var area: float = Obstacles._ent[bb + 3] * Obstacles._ent[bb + 5]
+				if area > big and Obstacles._ent[bb + 4] > 8.0:
+					big = area
+					np = Obstacles.centre_of(id)
+		np.y = Sim.height_at(np.x, np.z)
+		var ng0: float = np.y
+		var tn: int = Time.get_ticks_usec()
+		if lethal < 300.0:
+			# blood on the road there first, to see where it ends up
+			for k in 6:
+				Effects.blood_pool(world, np + Vector3(randf_range(-20, 20), 0, randf_range(-20, 20)), 1.0)
+			# the way a player calls it: the killstreak, which goes off a
+			# moment later
+			world.cqb.streaks.add_nuke(0.05, np, lethal, false)
+			for k in 20:
+				await world.get_tree().process_frame
+				if Craters.dug > 0 and Craters.in_any(np.x, np.z):
+					break
+		else:
+			Effects.nuke(world, np, lethal)
+		var nms: float = (Time.get_ticks_usec() - tn) / 1000.0
+		var worst_f := 0
+		var lastn: int = Time.get_ticks_usec()
+		for k in 30:
+			await world.get_tree().process_frame
+			var nowk: int = Time.get_ticks_usec()
+			worst_f = maxi(worst_f, nowk - lastn)
+			lastn = nowk
+		var held := 0
+		for cc in Craters.list:
+			if (cc[Craters.AT] as Vector3).distance_to(np) < 50.0:
+				held = maxi(held, int(float(cc[Craters.R])))
+		# how long before it is drawn, up to five seconds
+		var t_draw: int = Time.get_ticks_msec()
+		var drawn_ms := -1
+		while Time.get_ticks_msec() - t_draw < 5000:
+			for cc4 in Craters.list:
+				if (cc4[Craters.AT] as Vector3).distance_to(np) < 50.0 and is_instance_valid(cc4[Craters.MI]) \
+						and (cc4[Craters.MI] as MeshInstance3D).visible:
+					drawn_ms = Time.get_ticks_msec() - t_draw
+			if drawn_ms >= 0:
+				break
+			await world.get_tree().process_frame
+		print("[crater]   drawn %s" % ("after %d ms more" % drawn_ms if drawn_ms >= 0 else "NOT within 5 s"))
+		if drawn_ms < 0:
+			var cur2: Craters = Craters.current
+			var cam2 := world.get_viewport().get_camera_3d()
+			for ci2 in Craters.list.size():
+				var e2: Array = Craters.list[ci2]
+				if (e2[Craters.AT] as Vector3).distance_to(np) < 50.0:
+					print("[crater]   debug: #%d of %d, r %.0f lod %d mi %s vis %s cut %s (%d cut); eye %s cam %s; process %s" % [
+						ci2, Craters.list.size(), float(e2[Craters.R]), int(e2[Craters.LOD]), str(is_instance_valid(e2[Craters.MI])),
+						str((e2[Craters.MI] as MeshInstance3D).visible) if is_instance_valid(e2[Craters.MI]) else "-",
+						str(cur2._cut.has(ci2)), cur2._cut.size(), str(cur2._last_eye.round()),
+						str(cam2.global_position.round()) if cam2 != null else "none", str(cur2.is_processing())])
+		var verts := 0
+		var shown := false
+		for cc2 in Craters.list:
+			if (cc2[Craters.AT] as Vector3).distance_to(np) < 50.0 and is_instance_valid(cc2[Craters.MI]):
+				verts = ((cc2[Craters.MI] as MeshInstance3D).mesh as ArrayMesh).surface_get_array_len(0)
+				shown = (cc2[Craters.MI] as MeshInstance3D).visible
+		if not shown:
+			bad.append("nuke crater (lethal %.0f) not drawn" % lethal)
+		# 8 s on, the heaps all laid: nothing left hanging over the hole, and
+		# no heap laid down inside it
+		for k in Engine.physics_ticks_per_second * 8:
+			await world.get_tree().physics_frame
+		var reach_n: float = float(held) * 1.35
+		var air_boxes := 0
+		for id in Obstacles._ids_in(Vector2(np.x - reach_n, np.z - reach_n), Vector2(np.x + reach_n, np.z + reach_n)):
+			if Obstacles._dead[id] != Obstacles.LIVE:
+				continue
+			var cb: Vector3 = Obstacles.centre_of(id)
+			var base: float = Obstacles._ent[id * Obstacles.STRIDE + 1]
+			var gy: float = Sim.height_at(cb.x, cb.z)
+			if Vector2(cb.x - np.x, cb.z - np.z).length() < reach_n and base > gy + 1.0 \
+					and base < gy - Craters.dip(cb.x, cb.z) + 1.5:
+				air_boxes += 1
+		var air_heaps := 0
+		for n in world.get_tree().get_nodes_in_group("rubble"):
+			if n is Scenery.Rubble:
+				var rp: Vector3 = (n as Node3D).global_position
+				if Vector2(rp.x - np.x, rp.z - np.z).length() < reach_n and (rp.y > Sim.height_at(rp.x, rp.z) + 1.0
+						or Craters.dip(rp.x, rp.z) < -Craters.GONE_WITH_IT):
+					air_heaps += 1
+		var air_flat := 0
+		for t in TownSet.live:
+			if is_instance_valid(t):
+				for ch in (t as Node).get_children():
+					if ch is MeshInstance3D and ch.has_meta("flat"):
+						var fp: Vector3 = (ch as Node3D).global_position
+						if Vector2(fp.x - np.x, fp.z - np.z).length() < reach_n and fp.y > Sim.height_at(fp.x, fp.z) + 1.0:
+							air_flat += 1
+		var air_pools := 0
+		for n2 in world.get_tree().get_nodes_in_group("pools"):
+			var pp: Vector3 = (n2 as Node3D).global_position
+			if Vector2(pp.x - np.x, pp.z - np.z).length() < reach_n and pp.y > Sim.height_at(pp.x, pp.z) + 0.3:
+				air_pools += 1
+		print("[crater]   left in the air over it: %d boxes, %d heaps, %d squashed blocks, %d pools" % [
+			air_boxes, air_heaps, air_flat, air_pools])
+		if air_boxes + air_heaps + air_flat + air_pools > 0:
+			bad.append("things left floating over a nuke crater")
+			var cur: Craters = Craters.current
+			for ci in Craters.list.size():
+				var cc3: Array = Craters.list[ci]
+				if (cc3[Craters.AT] as Vector3).distance_to(np) < 400.0 and float(cc3[Craters.R]) > 20.0:
+					print("[crater]   debug: #%d at %s r %.0f lod %d mi %s cut %s; eye %s; current %s" % [ci,
+						str((cc3[Craters.AT] as Vector3).round()), float(cc3[Craters.R]), int(cc3[Craters.LOD]),
+						str(is_instance_valid(cc3[Craters.MI])), str(cur._cut.has(ci)) if cur != null else "-",
+						str(world.get_viewport().get_camera_3d().global_position.round()) if world.get_viewport().get_camera_3d() != null else "none",
+						str(cur != null)])
+		print("[crater] nuke (lethal %.0f m): crater %d m across the bowl, ground %.1f -> %.1f m; %.1f ms to dig, worst frame after %.1f ms, patch %d vertices" % [
+			lethal, held, ng0, Sim.height_at(np.x, np.z), nms, worst_f / 1000.0, verts])
+		if held < lethal * 0.15 or ng0 - Sim.height_at(np.x, np.z) < 8.0:
+			bad.append("nuke crater too small")
+		if lethal < 300.0:
+			await _rig_photo(np + Vector3(90, 45, 90), np, "crater_nuke_tac")
+		else:
+			await _rig_photo(np + Vector3(600, 300, 600), np, "crater_nuke_strat")
+	print("[crater] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
 
 #region --shelltest
 ## The gunship's guns against a town block, from above as it fires: each

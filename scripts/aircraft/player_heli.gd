@@ -337,7 +337,7 @@ func cycle_target() -> void:
 	var cand: Array = []
 	var air_only: bool = Aircraft.is_air_to_air(current_weapon())
 	for n in get_tree().get_nodes_in_group("hittable"):
-		if not is_instance_valid(n) or n == self:
+		if not is_instance_valid(n) or n == self or n.is_in_group("no_lock"):
 			continue
 		if "team" in n and n.team == team:
 			continue

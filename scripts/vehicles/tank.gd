@@ -397,6 +397,67 @@ func _way_clear(from: Vector3, ground: float, dir: Vector3) -> bool:
 	var h2: float = Sim.roads.drive_height(far.x, far.z, h1 + 0.6 + 23.0 * 0.12)
 	return h2 >= Sim.sea_at(far.x, far.z) + 1.0 and absf(h2 - ground) <= 18.0
 
+# ------------------------------------------------------------- long routes
+## The way to the goal across the map, from `Nav`: the roads, round the lakes,
+## over the bridges that are still up. Without it a tank sent ten kilometres
+## drove straight at the goal and found the river when it got there. The
+## street fight steers its own (`cqb_goal`), street by street.
+var nav_routes := true
+var _route := PackedVector3Array()
+var _route_i := 0
+var _route_goal := Vector3.INF
+var _route_req := -1
+var _route_age := 0.0
+## Routes this tank has been given, for the tests.
+var routes_got := 0
+const ROUTE_NEXT := 28.0
+const ROUTE_STRAY := 80.0
+const ROUTE_REDO := 45.0
+
+## Which way to head for `straight` (the way to the goal): along the route
+## to the next point on it, when there is one.
+func _route_dir(straight: Vector3, delta: float) -> Vector3:
+	if not nav_routes or has_meta("cqb_goal") or Nav.current == null:
+		return straight
+	_route_age += delta * 4.0          # asked about every quarter second
+	var here := global_position
+	var stale: bool = _route_goal == Vector3.INF \
+		or Vector2(_route_goal.x - ai_goal.x, _route_goal.z - ai_goal.z).length() > 60.0 \
+		or _route_age > ROUTE_REDO
+	if not _route.is_empty() and _route_i < _route.size():
+		# off it: pushed, or round something it was not told about
+		var prev: Vector3 = _route[_route_i - 1] if _route_i > 0 else _route_goal
+		var seg := Sim.roads.seg_dist(Vector2(here.x, here.z),
+			Vector2(prev.x, prev.z) if _route_i > 0 else Vector2(here.x, here.z),
+			Vector2(_route[_route_i].x, _route[_route_i].z))
+		if seg > ROUTE_STRAY:
+			stale = true
+	if stale and _route_req < 0:
+		_ask_route()
+	if _route.is_empty():
+		return straight
+	while _route_i < _route.size() - 1 and Vector2(_route[_route_i].x - here.x,
+			_route[_route_i].z - here.z).length() < ROUTE_NEXT:
+		_route_i += 1
+	var to := _route[_route_i] - here
+	to.y = 0.0
+	if to.length() < 1.0:
+		return straight
+	return to.normalized()
+
+func _ask_route() -> void:
+	var goal := ai_goal
+	_route_req = Nav.current.route(Nav.WHEELS, global_position, goal,
+		func(pts: PackedVector3Array, _ok: bool) -> void:
+			_route_req = -1
+			if not is_instance_valid(self):
+				return
+			_route = pts
+			_route_i = 0
+			_route_goal = goal
+			_route_age = 0.0
+			routes_got += 1)
+
 func _pick_way(to_goal: Vector3) -> void:
 	var from: Vector3 = global_position
 	var ground: float = Sim.roads.drive_height(from.x, from.z, from.y)
@@ -472,7 +533,7 @@ func _ai_drive(delta: float) -> void:
 	_nav_hold = maxf(_nav_hold - delta, 0.0)
 	if _nav_t <= 0.0:
 		_nav_t = 0.22 + randf() * 0.06
-		_pick_way(to / d)
+		_pick_way(_route_dir(to / d, delta))
 	if _nav_shut:
 		# water or a drop on every side he looked: stop, and let the back-off
 		# below take him out the way he came
@@ -507,6 +568,8 @@ func _ai_drive(delta: float) -> void:
 		if _stuck_t > 4.0:
 			_stuck_t = 0.0
 			_unstick_t = 2.5
+			# and a fresh way from wherever it ends up
+			_route_age = ROUTE_REDO
 			_unstick_steer = 1.0 if in_steer >= 0.0 else -1.0
 	else:
 		_stuck_t = 0.0

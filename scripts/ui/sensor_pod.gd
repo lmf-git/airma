@@ -956,6 +956,9 @@ func _draw_contacts(frame: Vector2) -> void:
 	for n in get_tree().get_nodes_in_group("hittable"):
 		if not is_instance_valid(n) or n == me or not (n is Node3D):
 			continue
+		# a fuel drum can be shot, but it is not a contact
+		if n.is_in_group("barrels"):
+			continue
 		if n.has_method("is_alive") and not n.is_alive():
 			continue
 		var wp: Vector3 = (n as Node3D).global_position

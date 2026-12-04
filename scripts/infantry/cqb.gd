@@ -257,10 +257,37 @@ var _edit_t := 0.0
 ## cells under what changed are looked at again.
 func _refresh_routes(delta: float) -> void:
 	_edit_t -= delta
-	if _edit_t > 0.0 or Obstacles.edit_count() == _edit_seen:
+	if _edit_t <= 0.0 and Obstacles.edit_count() != _edit_seen:
+		_edit_t = 0.5
+		_queue_routes()
+	if _route_q.is_empty():
 		return
-	_edit_t = 0.5
+	# Worked through a few milliseconds a frame. A gunship walking its forty
+	# across the town is a crater and a wall or two a round, all over the
+	# map, and marked in one go that was most of the arena surveyed afresh in
+	# one frame -- a seventh of a second.
 	var _pr := Sim.prof_at()
+	var t0: int = Time.get_ticks_usec()
+	while not _route_q.is_empty() and Time.get_ticks_usec() - t0 < ROUTE_BUDGET_USEC:
+		var job: Array = _route_q.pop_front()
+		if bool(job[0]):
+			_mark_men((job[1] as Rect2i).position, (job[1] as Rect2i).end)
+		else:
+			_mark_vehicles((job[1] as Rect2i).position, (job[1] as Rect2i).end)
+	if _route_q.is_empty():
+		_count_open()
+		_comp = _components(_nav, _n)
+		_vcomp = _components(_vnav, _vn)
+		_paint_map()
+	Sim.prof_end(&"cqb.routes", _pr)
+
+## The patches of the route grids still to be marked again: [men?, cells].
+var _route_q: Array = []
+const ROUTE_BUDGET_USEC := 4000
+## The most cells either way one patch of the men's grid is marked in at a time.
+const ROUTE_TILE := 24
+
+func _queue_routes() -> void:
 	var arena := Rect2(_corner, Vector2(HALF, HALF) * 2.0)
 	var dirty: Array = []
 	if _edit_seen < Obstacles.edit_base:
@@ -272,28 +299,34 @@ func _refresh_routes(delta: float) -> void:
 				dirty.append(r.intersection(arena))
 	_edit_seen = Obstacles.edit_count()
 	if dirty.is_empty():
-		Sim.prof_end(&"cqb.routes", _pr)
 		return
 	# A building coming down is a hundred edits, a bay of wall each, nearly
 	# all on top of one another: each was marked afresh, the same cells over
 	# and over -- two and a half seconds in one frame for one block. Marked
-	# once, as the few patches they come to.
+	# once, as the few patches they come to, with whatever is still waiting.
 	var men: Array = []
 	var cars: Array = []
+	for job in _route_q:
+		(men if bool(job[0]) else cars).append(job[1])
 	for r in dirty:
 		var rr: Rect2 = (r as Rect2).grow(BODY_PAD + CELL)
 		men.append(Rect2i(_cell_of(rr.position, CELL, _n), Vector2i.ZERO).expand(_cell_of(rr.end, CELL, _n)))
 		var rv: Rect2 = (r as Rect2).grow(VCELL)
 		cars.append(Rect2i(_cell_of(rv.position, VCELL, _vn), Vector2i.ZERO).expand(_cell_of(rv.end, VCELL, _vn)))
+	_route_q = []
 	for c in _merged(men):
-		_mark_men((c as Rect2i).position, (c as Rect2i).end)
+		# in tiles, so one big patch is not one long frame
+		var cr: Rect2i = c
+		var y := cr.position.y
+		while y <= cr.end.y:
+			var x := cr.position.x
+			while x <= cr.end.x:
+				_route_q.append([true, Rect2i(x, y, 0, 0).expand(Vector2i(mini(x + ROUTE_TILE - 1, cr.end.x),
+					mini(y + ROUTE_TILE - 1, cr.end.y)))])
+				x += ROUTE_TILE
+			y += ROUTE_TILE
 	for c in _merged(cars):
-		_mark_vehicles((c as Rect2i).position, (c as Rect2i).end)
-	_count_open()
-	_comp = _components(_nav, _n)
-	_vcomp = _components(_vnav, _vn)
-	_paint_map()
-	Sim.prof_end(&"cqb.routes", _pr)
+		_route_q.append([false, c])
 
 ## Cell rectangles (inclusive corners, as `_mark_men` takes them) run together
 ## wherever they overlap or touch, until none do.
@@ -464,6 +497,15 @@ func _paint_map() -> void:
 ## A point in the world as a place on the map, 0 to 1 each way, north at the top.
 func map_uv(p: Vector3) -> Vector2:
 	return Vector2((p.x - _corner.x) / (HALF * 2.0), (p.z - _corner.y) / (HALF * 2.0))
+
+## Whether `p` is on the street fight's own route grid, `margin` metres in
+## from its edge. Past it a man's route comes from `Nav`, map-wide.
+func covers(p: Vector3, margin := 6.0) -> bool:
+	if _n <= 0:
+		return false
+	var span: float = _n * CELL
+	return p.x > _corner.x + margin and p.z > _corner.y + margin \
+		and p.x < _corner.x + span - margin and p.z < _corner.y + span - margin
 
 func _cell(p: Vector3) -> Vector2i:
 	return Vector2i(clampi(int(floor((p.x - _corner.x) / CELL)), 0, _n - 1),

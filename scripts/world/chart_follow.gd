@@ -167,6 +167,9 @@ func _carry_fixed() -> void:
 	if is_instance_valid(world.scenery):
 		world.scenery.rechart()
 	Obstacles.recharted()
+	Craters.recharted()
+	if Nav.current != null:
+		Nav.current.recharted()
 	if is_instance_valid(world.obstacles):
 		# the few real bodies near the eye are rebuilt on the next look round,
 		# and the bridge spans' from the moved decks

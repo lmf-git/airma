@@ -205,6 +205,20 @@ uniform vec3 chart_south = vec3(0.0, 0.0, 1.0);
 uniform vec3 planet_north = vec3(0.0, 0.0, -1.0);
 uniform float water_level = -35.0;
 
+// Craters (`Craters`): each is drawn as a patch of its own, finer than any
+// chunk, and the chunks leave a hole for it -- x, z and the hole's radius
+// squared, nearest the eye first. `crater_box` bounds them all, so ground
+// nowhere near one asks nothing. A patch is this same material with
+// `crater_patch` set: it is not cut, and it is turned earth (COLOR.r of it)
+// with no road or made ground painted on it.
+uniform vec4 craters[48];
+uniform int crater_n = 0;
+uniform vec4 crater_box = vec4(0.0);
+instance uniform float crater_patch = 0.0;
+const vec3 C_EARTH = vec3(0.42, 0.34, 0.25);
+const vec3 C_CLAY = vec3(0.50, 0.41, 0.30);
+const vec3 C_SCORCH = vec3(0.17, 0.15, 0.13);
+
 varying vec3 wpos;
 varying vec3 wnrm;
 
@@ -411,6 +425,16 @@ void fragment() {
 			discard;
 		}
 	}
+	if (crater_patch < 0.5 && crater_n > 0
+			&& wpos.x > crater_box.x && wpos.z > crater_box.y
+			&& wpos.x < crater_box.z && wpos.z < crater_box.w) {
+		for (int i = 0; i < crater_n; i++) {
+			vec2 dd = wpos.xz - craters[i].xy;
+			if (dot(dd, dd) < craters[i].z) {
+				discard;
+			}
+		}
+	}
 	// underside: the surface faces up, so light it with the normal turned round
 	// rather than as though the sun were shining up through it
 	if (!FRONT_FACING) {
@@ -492,6 +516,22 @@ void fragment() {
 		}
 	}
 	float grit = (grain - 0.5) * 0.09;
+	if (crater_patch > 0.5) {
+		// nothing built survives in a hole: no road, no kerb, no paving --
+		// fading back in across the thrown earth to the patch's edge, where it
+		// is the ground round it exactly and no ring shows
+		float keep = 1.0 - COLOR.r;
+		road_amt *= keep;
+		kerb_amt *= keep;
+		paint_amt *= keep;
+		town_amt *= keep;
+		// loose earth thrown about the slopes and the lip, in clods, and the
+		// middle blackened where it went off
+		float clod = vnoise(wpos.xz * 2.3) * 0.55 + vnoise(wpos.xz * 6.1) * 0.45;
+		vec3 earth = mix(C_EARTH, C_CLAY, clod) * (0.82 + 0.3 * grain);
+		earth = mix(earth, C_SCORCH * (0.8 + 0.4 * clod), smoothstep(0.35, 0.9, COLOR.g));
+		base = mix(base, pow(earth, vec3(2.2)), COLOR.r);
+	}
 	base = mix(base, pow(made_ground, vec3(2.2)) * (1.0 + grit), town_amt * 0.78);
 	// (A `source_color` uniform is already linear: raised to 2.2 again, as
 	// the tarmac was, a road came out all but black, and the deck's road --
@@ -501,7 +541,9 @@ void fragment() {
 	// worn: a little of the road through the paint
 	base = mix(base, paint_col, paint_amt * (0.75 + 0.25 * grain));
 	ALBEDO = base;
-	ROUGHNESS = 0.95 - 0.12 * grain;
+	float earthy = crater_patch > 0.5 ? COLOR.r : 0.0;
+	ROUGHNESS = mix(0.95 - 0.12 * grain, 1.0, earthy);
+	SPECULAR = mix(0.5, 0.15, earthy);
 	METALLIC = 0.0;
 }
 """
@@ -917,7 +959,8 @@ static func drawn_ground(x: float, z: float, eye: Vector3) -> float:
 		return Sim.height_at(x, z)
 	var cell: float = ROOT_SPAN / (pow(2.0, float(depth)) * float(CELLS))
 	var got: PackedFloat32Array = Sim.native.surfaces_at(PackedVector2Array([Vector2(x, z)]), cell)
-	return got[0] if got.size() > 0 else Sim.height_at(x, z)
+	# and in a crater, its bowl, as its patch draws it (`Craters`)
+	return got[0] + Craters.dip(x, z) if got.size() > 0 else Sim.height_at(x, z)
 
 ## What a foot comes down on at (x, z), for a body whose feet are at `y`: the
 ## drawn ground, and above it anything solid whose top is within a step of the

@@ -11,6 +11,8 @@ enum { PATROL, ENGAGE, EXTEND, DEFEND, ATTACK, EGRESS }
 var role := "fighter"
 var route: PackedVector3Array = PackedVector3Array()
 var _leg := 0
+## The way along the current leg, from `Nav`: see `AirLeg`.
+var leg := AirLeg.new()
 var _runs := 0
 var min_slant := 1e9          # closest approach on a run, for the harness
 var min_ang := 999.0          # best nose-on angle inside gun range, degrees
@@ -352,6 +354,13 @@ func _transport(delta: float) -> void:
 	var goal := Vector3(wp.x, Sim.height_at(wp.x, wp.z) + cruise, wp.z)
 	if Vector2(goal.x - global_position.x, goal.z - global_position.z).length() < 2200.0:
 		_leg += 1
+	elif state != DEFEND:
+		# the leg flown round the other side's air defences, and over the
+		# highest ground on the way at the cruise height rather than only
+		# the ground at the far end of it
+		var via: Vector3 = leg.point(global_position, goal, team, cruise, 0.12, 1500.0, delta)
+		if via != goal:
+			goal = Vector3(via.x, maxf(via.y, goal.y), via.z)
 	if _gpws():
 		_pull_up()
 		return

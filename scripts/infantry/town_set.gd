@@ -167,6 +167,58 @@ func _smash(id: int, push: Vector3) -> void:
 		d.global_position = at + Vector3(randf_range(-1.0, 1.0), randf_range(0.3, 1.2), randf_range(-1.0, 1.0))
 	mi.queue_free()
 
+## The ground has gone from under `at`, `r` across the bowl and `reach` to the
+## end of its lip (`Craters.dig`): the clutter standing in it goes, in pieces,
+## and the scaffolding and the crane standing in it come down.
+func undermine(at: Vector3, r: float, reach: float) -> void:
+	if Vector2(at.x - centre.x, at.z - centre.y).length() > HALF + reach + 20.0:
+		return
+	var world := get_tree().current_scene
+	var meshes := {}
+	for id in _box_mesh.keys():
+		meshes[(_box_mesh[id] as Array)[0]] = true
+	for id in _breaks.keys():
+		meshes[(_breaks[id] as Array)[0]] = true
+	for c in get_children():
+		var mi := c as MeshInstance3D
+		if mi == null or not meshes.has(mi):
+			continue
+		var p: Vector3 = mi.global_position
+		if Vector2(p.x - at.x, p.z - at.z).length() > r * 1.1 + 0.5:
+			continue
+		for id in _box_mesh.keys():
+			if (_box_mesh[id] as Array)[0] == mi:
+				Obstacles.remove(int(id))
+				_box_mesh.erase(id)
+		for id in _breaks.keys():
+			if (_breaks[id] as Array)[0] == mi:
+				Obstacles.remove(int(id))
+				_breaks.erase(id)
+		var mat: Material = mi.mesh.surface_get_material(0) if mi.mesh != null else null
+		var away := Vector3(p.x - at.x, 0.0, p.z - at.z)
+		away = away.normalized() if away.length() > 0.1 else Vector3.FORWARD
+		for k in 3:
+			_piece(world, mat, Vector3(randf_range(0.3, 0.8), randf_range(0.2, 0.5), randf_range(0.3, 0.8)),
+				Transform3D(Basis.from_euler(Vector3(randf(), randf(), randf()) * TAU),
+					p + Vector3(randf_range(-0.8, 0.8), randf_range(0.4, 1.2), randf_range(-0.8, 0.8))),
+				away * randf_range(1.0, 4.0) + Vector3(0, randf_range(2.0, 5.0), 0), 6.0)
+		mi.queue_free()
+	# the scaffolding and the crane, by their boxes: `_fall_with_buildings`
+	# and `_fall_crane` bring down what has lost one
+	for sc in scaffolds:
+		if (sc as Array).size() < 11:
+			continue
+		for k in range(int(sc[8]), int(sc[9])):
+			if _box_near(_boxes[k], at, r):
+				Obstacles.remove(_boxes[k])
+				break
+	if not crane.is_empty():
+		for id in crane["boxes"]:
+			if _box_near(int(id), at, r):
+				for id2 in crane["boxes"]:
+					Obstacles.remove(int(id2))
+				break
+
 ## Something very large has gone off at `at`. Everything of this town's that
 ## is standing within `r` of it is flattened where it stands -- cars, stalls,
 ## walls, and the things nothing else can break: containers, the scaffolding,
@@ -197,11 +249,34 @@ func flatten(at: Vector3, r: float) -> int:
 			Obstacles.remove(id)
 	return down.size()
 
+## The ground under the blocks `flatten` squashed where they stood has gone
+## down (`Craters._settle`): deep in the hole they went with the earth; on its
+## slopes they come down with it.
+func settle_flat(at: Vector3, reach: float, drop: Callable, gone: float) -> void:
+	if Vector2(at.x - centre.x, at.z - centre.y).length() > HALF + reach + 60.0:
+		return
+	for c in get_children():
+		var mi := c as MeshInstance3D
+		if mi == null or not mi.has_meta("flat"):
+			continue
+		var p: Vector3 = mi.global_position
+		if Vector2(p.x - at.x, p.z - at.z).length() > reach:
+			continue
+		var d: float = drop.call(p.x, p.z)
+		if d < -gone:
+			mi.queue_free()
+		elif d < -0.02:
+			mi.global_position.y += d
+
 ## Is there room for something `r` across here, with space to walk round it?
 ## Not on a ramp up to a road bridge, and not under a deck lower than `over`:
 ## a bridge is not in the obstacle field, so a car was parked across the foot
 ## of the ramp and a market stall stood up through the deck.
 func _room(x: float, z: float, r: float, over := ROOM_OVER) -> bool:
+	# Not in a crater: what stood there went with the ground, and a town set
+	# up again as you come back to it does not put it back (`Craters`).
+	if Craters.in_any(x, z, r):
+		return false
 	var g: float = _ground(x, z)
 	if Sim.roads.bridge_headroom(x, z, r, g) < over:
 		return false

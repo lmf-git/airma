@@ -196,6 +196,7 @@ const REGION_NAMES := [
 func build() -> void:
 	_rng.seed = 20260821
 	Obstacles.clear()
+	Craters.clear()
 	if _streets.is_empty():
 		plan()
 	var tm := [Time.get_ticks_msec()]
@@ -558,17 +559,7 @@ func knock(at_in: Vector3, r: float, push: Vector3) -> int:
 		return 0
 	# Where the furniture stands is recorded where it was built: see `_laid`.
 	var at: Vector3 = Sim.world_to_boot(at_in)
-	if _furn_hash.is_empty():
-		for bi in _furniture.size():
-			var xs: Array = _furniture[bi][1]
-			for ii in xs.size():
-				var o: Vector3 = (xs[ii] as Transform3D).origin
-				var k := _furn_key(o.x, o.z)
-				if not _furn_hash.has(k):
-					_furn_hash[k] = PackedInt32Array()
-				var arr: PackedInt32Array = _furn_hash[k]
-				arr.append(bi * 65536 + ii)
-				_furn_hash[k] = arr
+	_furn_index()
 	var n := 0
 	for dz in [-1, 0, 1]:
 		for dx in [-1, 0, 1]:
@@ -596,6 +587,104 @@ func knock(at_in: Vector3, r: float, push: Vector3) -> int:
 				(_furniture[bi2][0] as MultiMesh).set_instance_transform(ii2, fallen)
 				n += 1
 	return n
+
+## Where each piece of street furniture is, by cell, built the first time it
+## is asked for.
+func _furn_index() -> void:
+	if _furn_hash.is_empty():
+		for bi in _furniture.size():
+			var xs: Array = _furniture[bi][1]
+			for ii in xs.size():
+				var o: Vector3 = (xs[ii] as Transform3D).origin
+				var k := _furn_key(o.x, o.z)
+				if not _furn_hash.has(k):
+					_furn_hash[k] = PackedInt32Array()
+				var arr: PackedInt32Array = _furn_hash[k]
+				arr.append(bi * 65536 + ii)
+				_furn_hash[k] = arr
+
+## The ground has gone from under `at_in`, out to `reach` (`Craters.dig`):
+## the street furniture and the trees, rocks and bushes standing there go with
+## it -- not knocked over, gone -- and none of them is put back, because none
+## of them is ever built again.
+func bury(at_in: Vector3, reach: float) -> int:
+	var at: Vector3 = Sim.world_to_boot(at_in)
+	var n := 0
+	var gone_xf := func(t: Transform3D) -> Transform3D:
+		return Transform3D(t.basis.scaled(Vector3.ONE * 0.001), t.origin - Vector3(0, 60.0, 0))
+	if not _furniture.is_empty():
+		_furn_index()
+		var cells: int = ceili(reach / FURN_CELL)
+		for dz in range(-cells, cells + 1):
+			for dx in range(-cells, cells + 1):
+				var k2 := _furn_key(at.x + dx * FURN_CELL, at.z + dz * FURN_CELL)
+				if not _furn_hash.has(k2):
+					continue
+				for code in (_furn_hash[k2] as PackedInt32Array):
+					var bi2: int = code >> 16
+					var ii2: int = code & 65535
+					var xf: Transform3D = (_furniture[bi2][1] as Array)[ii2]
+					if Vector2(xf.origin.x - at.x, xf.origin.z - at.z).length() > reach:
+						continue
+					if _furn_obs.has(code):
+						Obstacles.remove(int(_furn_obs[code]))
+					_furn_down[code] = true
+					(_furniture[bi2][0] as MultiMesh).set_instance_transform(ii2, gone_xf.call(xf))
+					n += 1
+	# the nature scatter, through an index of each batch built the first time
+	# a crater is dug near it
+	for mmi in _nature_near(at, reach):
+		var idx: Dictionary = _nature_idx[mmi]
+		var xs: Array = _nature_xf[mmi]
+		var cells2: int = ceili(reach / NATURE_CELL)
+		var cx: int = floori(at.x / NATURE_CELL)
+		var cz: int = floori(at.z / NATURE_CELL)
+		for j in range(cz - cells2, cz + cells2 + 1):
+			for i in range(cx - cells2, cx + cells2 + 1):
+				var list: Variant = idx.get(Vector2i(i, j))
+				if list == null:
+					continue
+				for ii in (list as PackedInt32Array):
+					var t: Transform3D = xs[ii]
+					if t.basis.get_scale().x < 0.01:
+						continue
+					if Vector2(t.origin.x - at.x, t.origin.z - at.z).length() > reach:
+						continue
+					xs[ii] = gone_xf.call(t)
+					_redraw(mmi, ii, xs[ii])
+					n += 1
+	return n
+
+## The trees, rocks and bushes, a batch at a time: [batch] -> {cell: [index]},
+## from where each was laid out ([batch] -> [transform], in the chart the world
+## was built on). Kept here rather than read back from the batch: the renderer
+## is not obliged to keep them where they can be read, and a dummy one does not.
+var _nature_idx: Dictionary = {}
+var _nature_xf: Dictionary = {}
+const NATURE_CELL := 24.0
+
+## The nature batches that could have anything within `reach` of `at` (in the
+## chart the world was built on, which is the one they are laid out in).
+func _nature_near(at: Vector3, reach: float) -> Array:
+	var out: Array = []
+	for kind in ["tree", "pine", "rock", "bush"]:
+		for j in range(floori((at.z - reach) / SCAT_CELL), floori((at.z + reach) / SCAT_CELL) + 1):
+			for i in range(floori((at.x - reach) / SCAT_CELL), floori((at.x + reach) / SCAT_CELL) + 1):
+				var mmi: Node = get_node_or_null("%s_%d_%d" % [kind, i, j])
+				if not (mmi is MultiMeshInstance3D) or not _nature_xf.has(mmi):
+					continue
+				if not _nature_idx.has(mmi):
+					var idx := {}
+					var xs: Array = _nature_xf[mmi]
+					for ii in xs.size():
+						var o: Vector3 = (xs[ii] as Transform3D).origin
+						var key := Vector2i(floori(o.x / NATURE_CELL), floori(o.z / NATURE_CELL))
+						var arr: PackedInt32Array = idx.get(key, PackedInt32Array())
+						arr.append(ii)
+						idx[key] = arr
+					_nature_idx[mmi] = idx
+				out.append(mmi)
+	return out
 
 func _detail_batch(mesh: Mesh, xforms: Array, nm: String, stops_rounds := false) -> int:
 	if xforms.is_empty() or mesh == null:
@@ -768,6 +857,14 @@ func _process(_delta: float) -> void:
 		var mmi: MultiMeshInstance3D = h[3]
 		if is_instance_valid(mmi):
 			_redraw(mmi, int(h[4]), h[5])
+		# Dug out before it was laid: a nuke flattens a town and digs its
+		# crater in the same moment, and these were drawn a few frames later
+		# into the hole whose earth had taken their solid heaps with it.
+		var hx: Vector3 = (h[0] as Transform3D).origin
+		var rid: int = Obstacles.rubble_of(int(h[2])) if int(h[2]) >= 0 else -1
+		if Craters.dip(hx.x, hx.z) < -Craters.GONE_WITH_IT \
+				or (rid >= 0 and Obstacles.gone(rid)):
+			continue
 		var heap := Rubble.new()
 		heap.setup(h[0], h[1], int(h[2]))
 		add_child(heap)
@@ -1223,6 +1320,7 @@ func _scatter_nature() -> void:
 		for i in list.size():
 			mm.set_instance_transform(i, list[i])
 		mmi.multimesh = mm
+		_nature_xf[mmi] = list
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mmi.visibility_range_end = SCAT_RANGE.get(kind, 3000.0)
 		mmi.visibility_range_end_margin = float(SCAT_RANGE.get(kind, 3000.0)) * 0.15
@@ -1719,6 +1817,11 @@ static func _lap_y(hs: PackedFloat32Array, side: float) -> float:
 func _build_structures() -> void:
 	_deck_v = PackedVector3Array()
 	_deck_uv = PackedVector2Array()
+	_bridge_spans = []
+	_bridge_supports = []
+	Sim.roads.clear_cuts()
+	_deck_mat = MeshKit.mat(Color(0.58, 0.57, 0.55), 0.92, 0.0)
+	_deck_road_mat = _road_shader(Color(0.135, 0.133, 0.140), 0.94, true)
 	var st := MeshKit.begin()
 	var dark := MeshKit.begin()
 	var decks := 0
@@ -1727,7 +1830,8 @@ func _build_structures() -> void:
 	# back with the same span: drawn twice in the same place the deck fought
 	# itself for every pixel.
 	var drawn: Array = []
-	for br in Sim.roads.road_bridges:
+	for bi in Sim.roads.road_bridges.size():
+		var br: Dictionary = Sim.roads.road_bridges[bi]
 		var pts: PackedVector2Array = br.get("pts", PackedVector2Array())
 		var ys: PackedFloat32Array = br.get("ys", PackedFloat32Array())
 		if pts.size() < 2:
@@ -1746,6 +1850,12 @@ func _build_structures() -> void:
 		decks += 1
 		var since := 0.0
 		var last := pts.size() - 2
+		# Each span from one support to the next is drawn on its own, so that
+		# one can come down and leave the rest standing (`undermine_bridges`).
+		var span_st := MeshKit.begin()
+		var span_i0 := 0
+		var span_v0 := _deck_v.size()
+		_bridge_supports.append({"bi": bi, "k": 0, "pier": null, "hw": DECK_HALF, "down": false})
 		for i in range(pts.size() - 1):
 			var a2: Vector2 = pts[i]
 			var b2: Vector2 = pts[i + 1]
@@ -1758,9 +1868,9 @@ func _build_structures() -> void:
 			# the end of the carriageway, so the join is a lap and not a seam --
 			# drawn on their own, below.
 			if i == 0:
-				_deck_lap(st, a2, -dir, ys[i] - Sim.planet_drop(a2.x, a2.y))
+				_deck_lap(span_st, a2, -dir, ys[i] - Sim.planet_drop(a2.x, a2.y))
 			if i == last:
-				_deck_lap(st, b2, dir, ys[i + 1] - Sim.planet_drop(b2.x, b2.y))
+				_deck_lap(span_st, b2, dir, ys[i + 1] - Sim.planet_drop(b2.x, b2.y))
 			# The surveyed profile is in the flat frame, like everything the
 			# router produces. The piers under this deck reach down to
 			# `height_at`, which is not -- so left flat the deck floated a
@@ -1773,16 +1883,16 @@ func _build_structures() -> void:
 			var p1 := Vector3(a2.x - nrm.x * DECK_HALF, ya, a2.y - nrm.y * DECK_HALF)
 			var p2 := Vector3(b2.x - nrm.x * DECK_HALF, yb, b2.y - nrm.y * DECK_HALF)
 			var p3 := Vector3(b2.x + nrm.x * DECK_HALF, yb, b2.y + nrm.y * DECK_HALF)
-			MeshKit.quad_n(st, p0, p1, p2, p3, Vector3.UP)
+			MeshKit.quad_n(span_st, p0, p1, p2, p3, Vector3.UP)
 			_deck_road(a2, b2, ya, ya, yb, yb)
 			# the box girder under it, so the deck has a thickness
 			var u0 := p0 - Vector3(0, 1.9, 0)
 			var u1 := p1 - Vector3(0, 1.9, 0)
 			var u2 := p2 - Vector3(0, 1.9, 0)
 			var u3 := p3 - Vector3(0, 1.9, 0)
-			MeshKit.quad_n(st, u1, u0, u3, u2, Vector3.DOWN)
-			MeshKit.quad_n(st, p0, p3, u3, u0, Vector3(nrm.x, 0, nrm.y))
-			MeshKit.quad_n(st, p2, p1, u1, u2, Vector3(-nrm.x, 0, -nrm.y))
+			MeshKit.quad_n(span_st, u1, u0, u3, u2, Vector3.DOWN)
+			MeshKit.quad_n(span_st, p0, p3, u3, u0, Vector3(nrm.x, 0, nrm.y))
+			MeshKit.quad_n(span_st, p2, p1, u1, u2, Vector3(-nrm.x, 0, -nrm.y))
 			# Parapets: a wall along each edge, faced on both sides and capped.
 			# They were the cap alone -- a strip forty centimetres wide lying at
 			# the parapet's height -- so from beside the bridge, or driving
@@ -1795,17 +1905,17 @@ func _build_structures() -> void:
 				var in1 := o1 - side3 * PARAPET_THICK
 				var up := Vector3(0.0, PARAPET_TALL, 0.0)
 				# outside, down over the edge of the girder too
-				MeshKit.quad_n(st, o0 - Vector3(0, 0.3, 0), o1 - Vector3(0, 0.3, 0),
+				MeshKit.quad_n(span_st, o0 - Vector3(0, 0.3, 0), o1 - Vector3(0, 0.3, 0),
 					o1 + up, o0 + up, side3)
 				# inside, from the deck
-				MeshKit.quad_n(st, in0, in1, in1 + up, in0 + up, -side3)
+				MeshKit.quad_n(span_st, in0, in1, in1 + up, in0 + up, -side3)
 				# the cap
-				MeshKit.quad_n(st, o0 + up, o1 + up, in1 + up, in0 + up, Vector3.UP)
+				MeshKit.quad_n(span_st, o0 + up, o1 + up, in1 + up, in0 + up, Vector3.UP)
 				# and its ends, where a span starts or finishes
 				if i == 0:
-					MeshKit.quad_n(st, o0, in0, in0 + up, o0 + up, Vector3(-dir.x, 0.0, -dir.y))
+					MeshKit.quad_n(span_st, o0, in0, in0 + up, o0 + up, Vector3(-dir.x, 0.0, -dir.y))
 				if i == last:
-					MeshKit.quad_n(st, o1, in1, in1 + up, o1 + up, Vector3(dir.x, 0.0, dir.y))
+					MeshKit.quad_n(span_st, o1, in1, in1 + up, o1 + up, Vector3(dir.x, 0.0, dir.y))
 			# An abutment under each end: the deck sits on a wall rather than
 			# stopping in the air, whatever the embankment managed to reach.
 			for endp in ([[a2, ya, pts[i], dir]] if i == 0 else []) \
@@ -1868,9 +1978,24 @@ func _build_structures() -> void:
 					# hundred metres off the floor, and at the width of a
 					# flyover pier that reads as a matchstick.
 					var pw: float = clampf(4.4 + clear * 0.035, 4.4, 14.0)
-					MeshKit.box(st, Vector3(pw, clear, pw),
+					var pier_st := MeshKit.begin()
+					MeshKit.box(pier_st, Vector3(pw, clear, pw),
 						Vector3(b2.x, g + clear * 0.5, b2.y))
+					var pier_mi := MeshKit.mi(MeshKit.finish(pier_st, _deck_mat), "Pier")
+					add_child(pier_mi)
 					pier_spots.append(Vector3(b2.x, pw * 0.5, b2.y))
+					# the span it holds up ends here, and the next starts
+					if i < last:
+						_close_span(span_st, span_v0, bi, span_i0, i)
+						span_st = MeshKit.begin()
+						span_i0 = i + 1
+						span_v0 = _deck_v.size()
+					_bridge_supports.append({"bi": bi, "k": i + 1, "pier": pier_mi,
+						"hw": pw * 0.5, "down": false})
+		_close_span(span_st, span_v0, bi, span_i0, pts.size() - 2)
+		_bridge_supports.append({"bi": bi, "k": pts.size() - 1, "pier": null, "hw": DECK_HALF,
+			"down": false})
+
 	var portals := 0
 	for tn in Sim.roads.road_tunnels:
 		var tp: PackedVector2Array = tn.get("pts", PackedVector2Array())
@@ -1897,18 +2022,128 @@ func _build_structures() -> void:
 				Vector3(at.x - d2.x * 3.0, y2 + 4.2, at.y - d2.y * 3.0))
 	add_child(MeshKit.mi(MeshKit.finish(st,
 		MeshKit.mat(Color(0.58, 0.57, 0.55), 0.92, 0.0)), "RoadStructures"))
-	if not _deck_v.is_empty():
-		# the painted ground's tarmac (`Terrain.GROUND_SHADER`), so the road on
-		# the deck is the road it runs on from
-		var dr := MeshKit.mi(_flat_mesh(_deck_v,
-			_road_shader(Color(0.135, 0.133, 0.140), 0.94, true), _deck_uv), "DeckRoads")
-		dr.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(dr)
 	add_child(MeshKit.mi(MeshKit.finish(dark,
 		MeshKit.mat(Color(0.04, 0.04, 0.05), 0.98, 0.0)), "TunnelMouths"))
 	_stats["viaducts"] = decks
 	_stats["piers"] = piers
 	_stats["portals"] = portals
+
+## The spans of the road bridges as drawn: {node, bi, i0, i1, down} -- the deck
+## over segments i0 to i1 of `Sim.roads.road_bridges[bi]`, from one support to
+## the next. And the supports: {bi, k (the station), pier (its node, or null at
+## an abutment), hw (half its width), down}.
+var _bridge_spans: Array = []
+var _bridge_supports: Array = []
+var _deck_mat: Material = null
+var _deck_road_mat: Material = null
+
+## One span's deck drawn as its own node, with the road along it (from where
+## `_deck_v` stood at `v0`) under it as a child.
+func _close_span(span_st: SurfaceTool, v0: int, bi: int, i0: int, i1: int) -> void:
+	var node := MeshKit.mi(MeshKit.finish(span_st, _deck_mat), "Span")
+	if _deck_v.size() > v0:
+		# the painted ground's tarmac (`Terrain.GROUND_SHADER`), so the road on
+		# the deck is the road it runs on from
+		var dr := MeshKit.mi(_flat_mesh(_deck_v.slice(v0), _deck_road_mat,
+			_deck_uv.slice(v0)), "DeckRoad")
+		dr.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		node.add_child(dr)
+	add_child(node)
+	_bridge_spans.append({"node": node, "bi": bi, "i0": i0, "i1": i1, "down": false})
+
+## How far a crater has to have taken the ground out from under a pier's foot,
+## or an abutment's, before what it holds up comes down. A forty millimetre
+## round's crater is two thirds of a metre deep and leaves a bridge standing;
+## a 105's, or a few forties in the same place, does not.
+const SUPPORT_GIVE := 1.0
+
+## A crater has been dug at `at`, `r` across: any pier or abutment it has
+## taken the ground from under drops the spans it held. How many spans fell.
+func undermine_bridges(at: Vector3, r: float, shooter: Node = null) -> int:
+	if _bridge_supports.is_empty():
+		return 0
+	var fell := 0
+	var q0 := Vector2(at.x, at.z)
+	var bridges: Array = Sim.roads.road_bridges
+	for sup in _bridge_supports:
+		if bool(sup["down"]):
+			continue
+		var bi: int = sup["bi"]
+		if bi >= bridges.size():
+			continue
+		var pts: PackedVector2Array = (bridges[bi] as Dictionary).get("pts", PackedVector2Array())
+		var k: int = sup["k"]
+		if k >= pts.size():
+			continue
+		var q: Vector2 = pts[k]
+		var hw: float = sup["hw"]
+		if q.distance_to(q0) > r * (1.0 + Craters.LIP) + hw + 6.0:
+			continue
+		var along: Vector2 = (pts[mini(k + 1, pts.size() - 1)] - pts[maxi(k - 1, 0)]).normalized()
+		var across := Vector2(-along.y, along.x)
+		# under the foot: a pier's own square, an abutment's wall across the
+		# deck's width and the few metres of bank either side of it
+		var reach_along: float = hw if sup["pier"] != null else 4.0
+		var worst := 0.0
+		for u in [-1.0, -0.5, 0.0, 0.5, 1.0]:
+			for v in [-1.0, 0.0, 1.0]:
+				var p: Vector2 = q + across * hw * u + along * reach_along * v
+				worst = minf(worst, Craters.dip(p.x, p.y))
+		if worst > -SUPPORT_GIVE:
+			continue
+		sup["down"] = true
+		var pier: Node3D = sup["pier"]
+		if is_instance_valid(pier):
+			_topple_pier(pier, Vector3(q.x, Sim.height_at(q.x, q.y), q.y), hw)
+		for sp in _bridge_spans:
+			if bool(sp["down"]) or int(sp["bi"]) != bi:
+				continue
+			var i0: int = sp["i0"]
+			var i1: int = sp["i1"]
+			if i0 == k or i1 + 1 == k:
+				drop_span(sp, i0 == k, i1 + 1 == k, shooter)
+				fell += 1
+	return fell
+
+## A span comes down: gone from what is stood on and driven over, and drawn
+## falling. `fail_a`/`fail_b`: which of its ends lost its support.
+func drop_span(sp: Dictionary, fail_a: bool, fail_b: bool, shooter: Node = null) -> void:
+	if bool(sp["down"]):
+		return
+	sp["down"] = true
+	var bi: int = sp["bi"]
+	var i0: int = sp["i0"]
+	var i1: int = sp["i1"]
+	Sim.roads.cut_deck(bi, i0, i1)
+	var node: Node3D = sp["node"]
+	if not is_instance_valid(node):
+		return
+	var br: Dictionary = Sim.roads.road_bridges[bi]
+	var pts: PackedVector2Array = br["pts"]
+	var ys: PackedFloat32Array = br["ys"]
+	var pa: Vector2 = pts[i0]
+	var pb: Vector2 = pts[i1 + 1]
+	var a := Vector3(pa.x, ys[i0] - Sim.planet_drop(pa.x, pa.y), pa.y)
+	var b := Vector3(pb.x, ys[i1 + 1] - Sim.planet_drop(pb.x, pb.y), pb.y)
+	if is_inside_tree():
+		BridgeFall.start(self, node, a, b, fail_a, fail_b, DECK_HALF, shooter)
+	node.visible = false
+
+## A pier whose footing has gone: it comes apart into the crater, a few blocks
+## of it thrown and the rest a cloud.
+func _topple_pier(pier: Node3D, foot: Vector3, hw: float) -> void:
+	pier.visible = false
+	var world: Node = get_tree().current_scene if is_inside_tree() else null
+	if world == null:
+		return
+	var tall: float = (pier as MeshInstance3D).get_aabb().size.y if pier is MeshInstance3D else 10.0
+	CollapseDust.burst(world, Transform3D(Basis.IDENTITY, foot), Vector2(hw + 3.0, hw + 3.0),
+		0.0, minf(tall, 30.0), 0.7)
+	for k in 6:
+		var at: Vector3 = foot + Vector3(randf_range(-hw, hw), randf_range(1.0, minf(tall, 20.0)),
+			randf_range(-hw, hw))
+		Effects.chunk(world, at, Vector3(randf_range(-4, 4), randf_range(0, 3), randf_range(-4, 4)),
+			Vector3.ONE * randf_range(0.8, 1.8), Color(0.58, 0.57, 0.55), 40.0)
 
 ## Ground-hugging triangles need no normal but up, so the mesh is a vertex list
 ## and nothing else.

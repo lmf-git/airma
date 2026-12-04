@@ -26,6 +26,18 @@ func parse_arg(a: String) -> bool:
 		_ramp_shots = a.substr(12)
 	elif a == "--spanbodies":
 		_span_bodies = true
+	elif a == "--navtest":
+		_nav_test = true
+	elif a.begins_with("--navdrive"):
+		_nav_drive = true
+		_nav_drive_modes = [true, false] if not a.contains("=") else [a.get_slice("=", 1) == "routed"]
+	elif a == "--navfly":
+		_nav_fly = true
+	elif a == "--bridgefall":
+		_bridge_fall = true
+	elif a.begins_with("--bridgefallshot="):
+		_bridge_fall = true
+		_bridge_shot = a.substr(17)
 	else:
 		return false
 	return true
@@ -863,4 +875,547 @@ func _run_bridge_drive() -> void:
 			t.queue_free()
 	print("[bridgedrive] RESULT: %s — %d of %d crossed" % ["ok" if ok == tried else "FAILED", ok, tried])
 	world.get_tree().quit()
+#endregion
+
+
+#region --bridgefall
+## Craters under a bridge: a forty at a pier's foot leaves it standing, a 105
+## brings down the spans either side of it -- gone from what is stood on, drawn
+## falling, and whatever was parked under them crushed -- and one at an
+## abutment drops the end span. --preset=free:f16 --bridgefall
+## (--bridgefallshot=DIR, windowed, for pictures)
+var _bridge_fall := false
+var _bridge_shot := ""
+
+func tick_bridge_fall() -> void:
+	if _bridge_fall and world.running:
+		_bridge_fall = false
+		_run_bridge_fall()
+
+func _bf_snap(cam: Camera3D, at: Vector3, from: Vector3, name: String) -> void:
+	if _bridge_shot == "" or cam == null:
+		return
+	if is_instance_valid(world.terrain) and world.terrain.has_method("paint_roads_now"):
+		world.terrain.paint_roads_now(from)
+	cam.global_position = from
+	cam.look_at(at, Vector3.UP)
+	for k in 8:
+		await RenderingServer.frame_post_draw
+	DirAccess.make_dir_recursive_absolute(_bridge_shot)
+	world.get_viewport().get_texture().get_image().save_png(_bridge_shot.path_join(name + ".png"))
+
+func _run_bridge_fall() -> void:
+	for i in 30:
+		await world.get_tree().physics_frame
+	var sc: Scenery = Scenery.current
+	var bad: Array = []
+	if sc == null:
+		print("[bfall] RESULT: FAILED -- no scenery")
+		return
+	var piers := 0
+	for s0 in sc._bridge_supports:
+		if s0["pier"] != null:
+			piers += 1
+	print("[bfall] %d bridges, %d spans drawn, %d supports (%d piers)" % [
+		Sim.roads.road_bridges.size(), sc._bridge_spans.size(), sc._bridge_supports.size(), piers])
+	# the tallest pier with a span on each side
+	var pick: Dictionary = {}
+	var best := -1.0
+	for s1 in sc._bridge_supports:
+		if s1["pier"] == null:
+			continue
+		var pm: MeshInstance3D = s1["pier"]
+		var tall: float = pm.get_aabb().size.y
+		if tall > best and tall < 60.0:
+			best = tall
+			pick = s1
+	if pick.is_empty():
+		print("[bfall] RESULT: FAILED -- no pier")
+		return
+	var bi: int = pick["bi"]
+	var k: int = pick["k"]
+	var br: Dictionary = Sim.roads.road_bridges[bi]
+	var pts: PackedVector2Array = br["pts"]
+	var ys: PackedFloat32Array = br["ys"]
+	var q: Vector2 = pts[k]
+	var foot := Vector3(q.x, Sim.height_at(q.x, q.y), q.y)
+	var deck_y: float = ys[k] - Sim.planet_drop(q.x, q.y)
+	var mids: Array = []
+	for nb in [k - 1, k]:
+		if nb >= 0 and nb + 1 < pts.size():
+			var m2: Vector2 = (pts[nb] + pts[nb + 1]) * 0.5
+			mids.append(m2)
+	var cam: Camera3D = null
+	if _bridge_shot != "":
+		cam = Camera3D.new()
+		cam.far = 20000.0
+		world.add_child(cam)
+		cam.current = true
+	var along: Vector2 = (pts[mini(k + 1, pts.size() - 1)] - pts[maxi(k - 1, 0)]).normalized()
+	var side3 := Vector3(-along.y, 0.0, along.x)
+	var view_at := Vector3(q.x, (foot.y + deck_y) * 0.5, q.y)
+	var view_from: Vector3 = view_at + side3 * 140.0 + Vector3(0.0, 25.0, 0.0)
+	view_from.y = maxf(view_from.y, Sim.height_at(view_from.x, view_from.z) + 10.0)
+	var obs: Obstacles = world.obstacles
+	obs.pin(view_at)
+	await _bf_snap(cam, view_at, view_from, "bfall_before")
+	var floors_before: Array = []
+	for m3 in mids:
+		floors_before.append(Sim.roads.bridge_floor((m3 as Vector2).x, (m3 as Vector2).y, deck_y + 1.0))
+	print("[bfall] pier at station %d of bridge %d: %.0f m tall, deck %.1f m up; deck under the spans either side %s" % [
+		k, bi, best, deck_y - foot.y, str(floors_before)])
+	# 1. a forty at its foot: a hole, and the bridge stands
+	Effects.explosion(world, foot + Vector3(0.6, 0.3, 0.0), 9.0, false, true, 2.25)
+	await world.get_tree().process_frame
+	print("[bfall] a forty at its foot: dip %.2f m, pier %s" % [Craters.dip(q.x, q.y),
+		"DOWN" if bool(pick["down"]) else "standing"])
+	if bool(pick["down"]):
+		bad.append("a forty dropped a pier")
+	# a vehicle parked under the span on one side
+	var under: Vector2 = mids[0] if not mids.is_empty() else q
+	var tank: Node = world._spawn_tank(Vector3(under.x, Sim.height_at(under.x, under.y), under.y), 0.0, 1, "humvee")
+	var tank_dead := [false]
+	if tank.has_signal("died"):
+		tank.connect("died", func(_a = null, _b = null) -> void: tank_dead[0] = true)
+	var tank_id: int = tank.get_instance_id()
+	for i in 30:
+		await world.get_tree().physics_frame
+	# 2. a 105 at its foot
+	Effects.explosion(world, foot + Vector3(0.0, 0.3, 0.0), 22.0, false, true, 5.5)
+	await world.get_tree().process_frame
+	var falls: int = world.get_tree().get_nodes_in_group("rubble").filter(
+		func(n: Node) -> bool: return n is BridgeFall).size()
+	var down_spans := 0
+	for sp in sc._bridge_spans:
+		if bool(sp["down"]) and int(sp["bi"]) == bi:
+			down_spans += 1
+	var floors_after: Array = []
+	for m4 in mids:
+		floors_after.append(Sim.roads.bridge_floor((m4 as Vector2).x, (m4 as Vector2).y, deck_y + 1.0))
+	print("[bfall] a 105 at its foot: dip %.2f m, pier %s, %d spans down, %d falling; deck either side now %s" % [
+		Craters.dip(q.x, q.y), "DOWN" if bool(pick["down"]) else "standing", down_spans, falls, str(floors_after)])
+	if not bool(pick["down"]):
+		bad.append("a 105 left the pier standing")
+	if down_spans < mini(2, mids.size()):
+		bad.append("spans either side still up")
+	for f in floors_after:
+		if float(f) > -1e8:
+			bad.append("still a deck to stand on")
+	if falls == 0:
+		bad.append("nothing drawn falling")
+	var blast_killed: bool = bool(tank_dead[0]) or not is_instance_valid(instance_from_id(tank_id)) \
+		or (tank.has_method("is_alive") and not tank.is_alive())
+	if blast_killed:
+		print("[bfall] (the vehicle %.0f m off was killed by the blast itself)" % under.distance_to(q))
+	await _bf_snap(cam, view_at, view_from, "bfall_falling")
+	for i in Engine.physics_ticks_per_second * 8:
+		await world.get_tree().physics_frame
+	var landed := 0
+	for n in world.get_tree().get_nodes_in_group("rubble"):
+		if n is BridgeFall and (n as BridgeFall)._landed:
+			landed += 1
+	var crushed: bool = bool(tank_dead[0]) or not is_instance_valid(instance_from_id(tank_id)) \
+		or (tank.has_method("is_alive") and not tank.is_alive())
+	print("[bfall] 8 s on: %d of %d spans down on the ground; the vehicle under it %s" % [
+		landed, falls, "CRUSHED" if crushed else "untouched"])
+	if landed < falls:
+		bad.append("spans still in the air")
+	if not crushed:
+		bad.append("vehicle under the span untouched")
+	await _bf_snap(cam, view_at, view_from, "bfall_down")
+	# 3. an abutment: the end span of another bridge
+	var end_sup: Dictionary = {}
+	for s2 in sc._bridge_supports:
+		if s2["pier"] == null and int(s2["bi"]) != bi and not bool(s2["down"]):
+			var p2: PackedVector2Array = Sim.roads.road_bridges[int(s2["bi"])]["pts"]
+			if p2.size() >= 3:
+				end_sup = s2
+				break
+	if not end_sup.is_empty():
+		var p3: PackedVector2Array = Sim.roads.road_bridges[int(end_sup["bi"])]["pts"]
+		var e: Vector2 = p3[int(end_sup["k"])]
+		Effects.explosion(world, Vector3(e.x, Sim.height_at(e.x, e.y) + 0.3, e.y), 22.0, false, true, 5.5)
+		await world.get_tree().process_frame
+		var end_down := 0
+		for sp2 in sc._bridge_spans:
+			if bool(sp2["down"]) and int(sp2["bi"]) == int(end_sup["bi"]):
+				end_down += 1
+		print("[bfall] a 105 at an abutment of bridge %d: dip %.2f m, abutment %s, %d span(s) down" % [
+			int(end_sup["bi"]), Craters.dip(e.x, e.y), "DOWN" if bool(end_sup["down"]) else "standing", end_down])
+		if end_down != 1:
+			bad.append("abutment dropped %d spans" % end_down)
+	if cam != null:
+		cam.queue_free()
+	obs.unpin()
+	print("[bfall] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+#endregion
+
+
+#region --navtest
+## The route planner (`Nav`) on its own: a vehicle between two towns, a man
+## across a town, a bridge crossing before and after the bridge is down, and an
+## aeroplane over the hills round a threat. --preset=free:f16 --navtest
+var _nav_test := false
+
+func tick_nav_test() -> void:
+	if _nav_test and world.running:
+		_nav_test = false
+		_run_nav_test()
+
+## Ask and wait: the points, whether it got there, and how long it took.
+func _nav_wait(who: int, a: Vector3, b: Vector3) -> Array:
+	var box := [null, false]
+	var t0 := Time.get_ticks_msec()
+	Nav.current.route(who, a, b, func(pts: PackedVector3Array, ok: bool) -> void:
+		box[0] = pts
+		box[1] = ok)
+	while box[0] == null and Time.get_ticks_msec() - t0 < 30000:
+		await world.get_tree().process_frame
+	return [box[0] if box[0] != null else PackedVector3Array(), box[1], Time.get_ticks_msec() - t0]
+
+static func _len(pts: PackedVector3Array, from: Vector3) -> float:
+	var l := 0.0
+	var prev := from
+	for p in pts:
+		l += Vector2(p.x - prev.x, p.z - prev.z).length()
+		prev = p
+	return l
+
+## Wet or built on, anywhere along the legs: how many points of the walk.
+func _nav_faults(pts: PackedVector3Array, from: Vector3, who: int) -> Array:
+	var wet := 0
+	var built := 0
+	var prev := from
+	for p in pts:
+		var run := Vector2(p.x - prev.x, p.z - prev.z).length()
+		var n: int = maxi(1, int(run / 3.0))
+		for k in n:
+			var q: Vector3 = prev.lerp(p, float(k) / float(n))
+			var deck: float = Sim.roads.bridge_floor(q.x, q.z, 1e6)
+			var g: float = Sim.height_at(q.x, q.z)
+			if deck < -1e8 and g < Sim.sea_at(q.x, q.z) + 0.1:
+				wet += 1
+			if deck < -1e8 and Obstacles.blocks(Vector3(q.x, g + 0.2, q.z), 0.3 if who == Nav.FOOT else 1.2) >= 0:
+				built += 1
+		prev = p
+	return [wet, built]
+
+func _run_nav_test() -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	var bad: Array = []
+	var sc: Scenery = Scenery.current
+	# 1. wheels, town to town: the two furthest apart within 25 km
+	var best := [-1, -1, 0.0]
+	for i in sc.sites.size():
+		for j in range(i + 1, sc.sites.size()):
+			var d: float = (sc.sites[i]["c"] as Vector2).distance_to(sc.sites[j]["c"])
+			if d < 25000.0 and d > float(best[2]):
+				best = [i, j, d]
+	if int(best[0]) >= 0:
+		var c0: Vector2 = sc.sites[int(best[0])]["c"]
+		var c1: Vector2 = sc.sites[int(best[1])]["c"]
+		var a := Vector3(c0.x, Sim.height_at(c0.x, c0.y), c0.y)
+		var b := Vector3(c1.x, Sim.height_at(c1.x, c1.y), c1.y)
+		var r: Array = await _nav_wait(Nav.WHEELS, a, b)
+		var pts: PackedVector3Array = r[0]
+		var f: Array = _nav_faults(pts, a, Nav.WHEELS)
+		var on_road := 0
+		for p in pts:
+			if Sim.roads.road_distance(p.x, p.z) < 12.0:
+				on_road += 1
+		print("[nav] wheels, town to town %.1f km apart: %s, %d points, %.1f km driven (%.2f of straight), %d of them on a road; %d ms; %d wet, %d built on" % [
+			float(best[2]) * 0.001, "REACHED" if bool(r[1]) else "short", pts.size(), _len(pts, a) * 0.001,
+			_len(pts, a) / float(best[2]), on_road, int(r[2]), int(f[0]), int(f[1])])
+		if not bool(r[1]):
+			bad.append("wheels did not get between towns")
+		if int(f[0]) + int(f[1]) > 0:
+			bad.append("wheels through water or buildings")
+		# the same again: tiles kept, so it should be quicker
+		var r2: Array = await _nav_wait(Nav.WHEELS, a, b)
+		print("[nav]   asked again: %d ms" % int(r2[2]))
+	# 2. foot, across the biggest town, through the blocks
+	var big := 0
+	for i in sc.sites.size():
+		if float(sc.sites[i].get("r", 0.0)) > float(sc.sites[big].get("r", 0.0)):
+			big = i
+	var tc: Vector2 = sc.sites[big]["c"]
+	var town_r: float = maxf(float(sc.sites[big].get("r", 300.0)), 200.0)
+	var fa := Vector3(tc.x - town_r * 0.8, 0, tc.y - town_r * 0.6)
+	var fb := Vector3(tc.x + town_r * 0.8, 0, tc.y + town_r * 0.6)
+	fa.y = Sim.height_at(fa.x, fa.z)
+	fb.y = Sim.height_at(fb.x, fb.z)
+	var rf: Array = await _nav_wait(Nav.FOOT, fa, fb)
+	var fp: PackedVector3Array = rf[0]
+	var ff: Array = _nav_faults(fp, fa, Nav.FOOT)
+	var straight_hits := 0
+	for k in 100:
+		var q: Vector3 = fa.lerp(fb, k / 100.0)
+		if Obstacles.blocks(Vector3(q.x, Sim.height_at(q.x, q.z) + 0.2, q.z), 0.3) >= 0:
+			straight_hits += 1
+	print("[nav] foot, across a town (%.0f m, the straight line through %d of 100 points of building): %s, %.0f m walked, %d ms; %d wet, %d built on" % [
+		fa.distance_to(fb), straight_hits, "REACHED" if bool(rf[1]) else "short", _len(fp, fa), int(rf[2]), int(ff[0]), int(ff[1])])
+	if not bool(rf[1]):
+		bad.append("foot did not get across town")
+	if int(ff[1]) > 2:
+		bad.append("foot through buildings")
+	# 3. a bridge: across, then with its middle span down
+	var crossed_bi := -1
+	for bi in Sim.roads.road_bridges.size():
+		var bp: PackedVector2Array = Sim.roads.road_bridges[bi]["pts"]
+		if bp.size() < 4:
+			continue
+		var e0: Vector2 = bp[0] + (bp[0] - bp[1]).normalized() * 150.0
+		var e1: Vector2 = bp[bp.size() - 1] + (bp[bp.size() - 1] - bp[bp.size() - 2]).normalized() * 150.0
+		var ba := Vector3(e0.x, Sim.height_at(e0.x, e0.y), e0.y)
+		var bb := Vector3(e1.x, Sim.height_at(e1.x, e1.y), e1.y)
+		var rb: Array = await _nav_wait(Nav.WHEELS, ba, bb)
+		var on_deck := 0
+		for p in (rb[0] as PackedVector3Array):
+			if Sim.roads.bridge_floor(p.x, p.z, 1e6) > -1e8:
+				on_deck += 1
+		var direct: float = ba.distance_to(bb)
+		print("[nav] bridge %d (%.0f m end to end): %s, %.0f m driven, %d points on the deck, %d ms" % [
+			bi, direct, "REACHED" if bool(rb[1]) else "short", _len(rb[0], ba), on_deck, int(rb[2])])
+		if on_deck == 0:
+			continue
+		crossed_bi = bi
+		var mid: int = int(bp.size() / 2.0)
+		Sim.roads.cut_deck(bi, mid - 1, mid)
+		for k in 3:
+			await world.get_tree().process_frame
+		Nav.current._sync(true)
+		await world.get_tree().create_timer(0.5).timeout
+		var rc: Array = await _nav_wait(Nav.WHEELS, ba, bb)
+		var crosses_gap := 0
+		var gap_a: Vector2 = bp[mid - 1]
+		var gap_b: Vector2 = bp[mid + 1]
+		for p in (rc[0] as PackedVector3Array):
+			if Sim.roads.seg_dist(Vector2(p.x, p.z), gap_a, gap_b) < 6.0:
+				crosses_gap += 1
+		var fc: Array = _nav_faults(rc[0], ba, Nav.WHEELS)
+		print("[nav]   with its middle down: %s, %.0f m driven, %d points over the gap, %d wet, %d ms" % [
+			"REACHED" if bool(rc[1]) else "short (no other way)", _len(rc[0], ba), crosses_gap, int(fc[0]), int(rc[2])])
+		if crosses_gap > 0:
+			bad.append("drove over a fallen span")
+		Sim.roads.clear_cuts()
+		break
+	if crossed_bi < 0:
+		bad.append("no bridge crossed")
+	# 4. air, over the hills, round a threat on the straight line
+	var aa := Vector3(-12000, 0, -9000)
+	var ab := Vector3(14000, 0, 11000)
+	aa.y = Sim.height_at(aa.x, aa.z) + 150.0
+	ab.y = Sim.height_at(ab.x, ab.z) + 150.0
+	var mid3: Vector3 = aa.lerp(ab, 0.5)
+	var threats := PackedFloat32Array([mid3.x, mid3.z, 6000.0])
+	var air_box := [null]
+	var ta := Time.get_ticks_msec()
+	Nav.current.air(aa, ab, 150.0, 0.12, threats, func(pts: PackedVector3Array, _ok: bool) -> void:
+		air_box[0] = pts)
+	while air_box[0] == null and Time.get_ticks_msec() - ta < 30000:
+		await world.get_tree().process_frame
+	var ap: PackedVector3Array = air_box[0] if air_box[0] != null else PackedVector3Array()
+	var inside := 0
+	var low := 0
+	var lowest := INF
+	var steep := 0.0
+	for k in ap.size():
+		var p: Vector3 = ap[k]
+		if Vector2(p.x - mid3.x, p.z - mid3.z).length() < 6000.0:
+			inside += 1
+		if k > 0:
+			var prev: Vector3 = ap[k - 1]
+			var run: float = Vector2(p.x - prev.x, p.z - prev.z).length()
+			steep = maxf(steep, absf(p.y - prev.y) / maxf(run, 1.0))
+			for s in 5:
+				var q: Vector3 = prev.lerp(p, s / 5.0)
+				var clear: float = q.y - maxf(Sim.height_at(q.x, q.z), Sim.sea_at(q.x, q.z))
+				lowest = minf(lowest, clear)
+				if clear < 60.0:
+					low += 1
+	print("[nav] air, %.0f km with a 6 km threat on the straight line: %d points, %.1f km flown, %d inside the threat, lowest %.0f m over the ground, %d samples under 60 m, steepest %.2f; %d ms" % [
+		aa.distance_to(ab) * 0.001, ap.size(), _len(ap, aa) * 0.001, inside, lowest, low, steep, Time.get_ticks_msec() - ta])
+	if ap.is_empty() or inside > 0:
+		bad.append("air route through the threat")
+	if low > 0:
+		bad.append("air route into the ground")
+	print("[nav] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+#endregion
+
+
+#region --navdrive
+## AI vehicles sent town to town, three to nine kilometres, first on `Nav`
+## routes and then the old way (straight at it, feeling round what is in
+## front): how many get there, how long it takes, how long they spend stuck.
+## --preset=free:f16 --navdrive  (run with --fixed-fps 60 to go faster than life)
+var _nav_drive := false
+var _nav_drive_modes: Array = [true, false]
+
+func tick_nav_drive() -> void:
+	if _nav_drive and world.running:
+		_nav_drive = false
+		_run_nav_drive()
+
+func _run_nav_drive() -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	var sc: Scenery = Scenery.current
+	var pairs: Array = []
+	for i in sc.sites.size():
+		for j in sc.sites.size():
+			if i == j:
+				continue
+			var d: float = (sc.sites[i]["c"] as Vector2).distance_to(sc.sites[j]["c"])
+			if d > 2500.0 and d < 6000.0:
+				pairs.append([i, j, d])
+	pairs.sort_custom(func(a: Array, b: Array) -> bool: return float(a[2]) < float(b[2]))
+	var pick: Array = []
+	for k in [0, int(pairs.size() / 3.0), int(pairs.size() * 2.0 / 3.0), pairs.size() - 1]:
+		if k >= 0 and k < pairs.size():
+			pick.append(pairs[k])
+	var limit: float = 560.0
+	var summary := {}
+	for routed in _nav_drive_modes:
+		var tanks: Array = []
+		var starts: Array = []
+		var goals: Array = []
+		var k2 := 0
+		for pr in pick:
+			var a2: Vector2 = sc.sites[int(pr[0])]["c"]
+			var b2: Vector2 = sc.sites[int(pr[1])]["c"]
+			# out on the edge of the town, facing the other one, a little
+			# apart so they do not drive into each other
+			var dir: Vector2 = (b2 - a2).normalized()
+			var s2: Vector2 = a2 + dir * 120.0 + Vector2(-dir.y, dir.x) * (float(k2) * 30.0)
+			var start := Vector3(s2.x, Sim.height_at(s2.x, s2.y), s2.y)
+			var goal := Vector3(b2.x, Sim.height_at(b2.x, b2.y), b2.y)
+			var t: Tank = world._spawn_tank(start, atan2(-dir.x, -dir.y), 1, "humvee")
+			t.ai = true
+			t.nav_routes = routed
+			t.ai_goal = goal
+			tanks.append(t)
+			starts.append(start)
+			goals.append(goal)
+			k2 += 1
+		var arrived := []
+		var stuck := []
+		var best_left := []
+		for t2 in tanks:
+			arrived.append(-1.0)
+			stuck.append(0.0)
+			best_left.append(INF)
+		var hz: float = float(Engine.physics_ticks_per_second)
+		var steps: int = int(limit * hz)
+		for f in steps:
+			await world.get_tree().physics_frame
+			if f % int(hz) != 0:
+				continue
+			for i2 in tanks.size():
+				var tk: Tank = tanks[i2]
+				if not is_instance_valid(tk) or float(arrived[i2]) >= 0.0:
+					continue
+				var left: float = Vector2(tk.global_position.x - goals[i2].x, tk.global_position.z - goals[i2].z).length()
+				best_left[i2] = minf(best_left[i2], left)
+				if left < 200.0:
+					arrived[i2] = float(f) / hz
+				if absf(tk.speed) < 0.8:
+					stuck[i2] = float(stuck[i2]) + 1.0
+			var all_in := true
+			for v in arrived:
+				if float(v) < 0.0:
+					all_in = false
+			if all_in:
+				break
+		var n_in := 0
+		var tsum := 0.0
+		var ssum := 0.0
+		for i3 in tanks.size():
+			var dist: float = Vector2(starts[i3].x - goals[i3].x, starts[i3].z - goals[i3].z).length()
+			var tk3: Tank = tanks[i3]
+			print("[navdrive] %s: %.1f km, %s, %.0f s still, closest %.0f m%s" % [
+				"routed" if routed else "straight", dist * 0.001,
+				("in after %.0f s" % float(arrived[i3])) if float(arrived[i3]) >= 0.0 else "NOT in",
+				float(stuck[i3]), float(best_left[i3]),
+				(", %d routes" % tk3.routes_got) if is_instance_valid(tk3) else ""])
+			if float(arrived[i3]) >= 0.0:
+				n_in += 1
+				tsum += float(arrived[i3])
+			ssum += float(stuck[i3])
+		summary[routed] = [n_in, tanks.size(), tsum / maxf(n_in, 1), ssum]
+		for t4 in tanks:
+			if is_instance_valid(t4):
+				t4.queue_free()
+		for i in 10:
+			await world.get_tree().physics_frame
+	if summary.size() < 2:
+		var only: Array = summary.values()[0]
+		print("[navdrive] %d of %d in (mean %.0f s, %.0f s still)" % [only[0], only[1], only[2], only[3]])
+		return
+	var r: Array = summary[true]
+	var s3: Array = summary[false]
+	print("[navdrive] routed %d of %d in (mean %.0f s, %.0f s still); straight %d of %d in (mean %.0f s, %.0f s still)" % [
+		r[0], r[1], r[2], r[3], s3[0], s3[1], s3[2], s3[3]])
+	print("[navdrive] RESULT: %s" % ("ok" if int(r[0]) >= int(s3[0]) and int(r[0]) * 2 >= int(r[1]) else "FAILED"))
+#endregion
+
+
+#region --navfly
+## A gunship sent in low eight kilometres, with a hostile shoulder-launcher
+## post (3 km reach, held silent) sitting on the straight line: how long it
+## spends inside that reach, how low it gets over the ground, and whether it
+## gets there. --preset=free:f16 --navfly
+var _nav_fly := false
+
+func tick_nav_fly() -> void:
+	if _nav_fly and world.running:
+		_nav_fly = false
+		_run_nav_fly()
+
+func _run_nav_fly() -> void:
+	for i in 60:
+		await world.get_tree().physics_frame
+	var home := Vector3(4000, 0, 3000)
+	home.y = Sim.height_at(home.x, home.z)
+	var start := home + Vector3(-8000, 0, 0)
+	var mp := GroundTarget.new()
+	mp.team = 1
+	mp.setup("manpads")
+	world.add_child(mp)
+	var mid := home.lerp(start, 0.5)
+	mp.global_position = Vector3(mid.x, Sim.height_at(mid.x, mid.z), mid.z)
+	mp.process_mode = Node.PROCESS_MODE_DISABLED
+	# disabled nodes still count as present for the threat list
+	var h := AIHeli.new()
+	h.setup("ah64")
+	h.team = 0
+	h.home = home
+	h.patrol_t = 60.0
+	world.add_child(h)
+	start.y = Sim.height_at(start.x, start.z) + AIHeli.NAP_AGL + 20.0
+	h.global_transform = Transform3D(Basis.looking_at(Vector3(1, 0, 0), Vector3.UP), start)
+	h.linear_velocity = Vector3(50, 0, 0)
+	h.inbound = true
+	var inside := 0.0
+	var lowest := INF
+	var t_in := -1.0
+	var hz: float = float(Engine.physics_ticks_per_second)
+	for f in int(300 * hz):
+		await world.get_tree().physics_frame
+		if not is_instance_valid(h):
+			break
+		var p := h.global_position
+		if Vector2(p.x - mid.x, p.z - mid.z).length() < 3000.0:
+			inside += 1.0 / hz
+		if f > int(5 * hz):
+			lowest = minf(lowest, p.y - Sim.height_at(p.x, p.z))
+		if not h.inbound:
+			t_in = float(f) / hz
+			break
+	var alive: bool = is_instance_valid(h) and h.is_alive()
+	print("[navfly] gunship 8 km in, a 3 km threat on the line: %s, %.0f s inside its reach (straight in it is about %.0f s), lowest %.1f m over the ground, %d routes" % [
+		("on station after %.0f s" % t_in) if t_in >= 0.0 else "NOT on station", inside, 6000.0 / 58.0,
+		lowest, h.leg.got if is_instance_valid(h) else -1])
+	var ok: bool = alive and t_in >= 0.0 and inside < 6000.0 / 58.0 * 0.8 and lowest > 8.0
+	print("[navfly] RESULT: %s" % ("ok" if ok else "FAILED"))
 #endregion

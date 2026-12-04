@@ -906,6 +906,40 @@ static func wear_of(id: int) -> float:
 ## building you can no longer hit.
 ## Blocks built wall by wall (`BuildingShell`): a shell holes them and leaves
 ## the rest to what their walls can hold up. See `kill_near`.
+## The ground within `reach` of `at` has gone down by `drop.call(x, z)`: a
+## heap or any box that was standing on it there comes down with it -- or,
+## where it went down further than `dug_out`, went with the earth. A building in
+## its own shell is left to the shell (`BuildingShell.undermine`). Left at the
+## old ground, a nuke's heaps were solid boxes in the air over its crater,
+## invisible, footprint wide.
+static func sink(at: Vector3, reach: float, drop: Callable, dug_out: float) -> void:
+	if _dead.is_empty():
+		return
+	var lo := Vector2(at.x - reach, at.z - reach)
+	var hi := Vector2(at.x + reach, at.z + reach)
+	for id in _ids_in(lo, hi):
+		if _dead[id] != LIVE or _shelled.has(id):
+			continue
+		var b: int = id * STRIDE
+		var x: float = _ent[b]
+		var z: float = _ent[b + 2]
+		if Vector2(x - at.x, z - at.z).length() > reach:
+			continue
+		var d: float = drop.call(x, z)
+		if d > -0.02:
+			continue
+		# only what stood on the ground as it was, not a floor up in the air
+		var was_ground: float = Sim.height_at(x, z) - d
+		if _ent[b + 1] > was_ground + 1.0:
+			continue
+		if d < -dug_out and (_heap_ids.has(id) or _squash.has(id)):
+			_dead[id] = GONE
+		else:
+			_ent[b + 1] += d
+			if b + 1 < _laid.size():
+				_laid[b + 1] += d
+		_edited(id)
+
 static var _shelled := {}
 
 static func set_shelled(id: int) -> void:
@@ -928,6 +962,51 @@ static func kill_near(pos: Vector3, radius: float, spare_shelled := false) -> vo
 			_dead[id] = GONE
 			_edited(id)
 			_leave_rubble(id, float(_squash[id]))
+
+## A crater `r` across has opened at `pos` (`Craters.dig`): whatever breakable
+## stood on the ground over enough of it has lost what held it up and comes
+## down, as a blast would have brought it down. A fifth of its footprint is
+## enough for a building; anything small goes if the hole is under it at all.
+## The blocks built wall by wall are left to their walls
+## (`BuildingShell.undermine`). Returns what came down.
+static func undermine(pos: Vector3, r: float) -> PackedInt32Array:
+	var down := PackedInt32Array()
+	if _dead.is_empty():
+		return down
+	var reach: float = r + 40.0
+	for id in _ids_in(Vector2(pos.x - reach, pos.z - reach), Vector2(pos.x + reach, pos.z + reach)):
+		if not _squash.has(id) or _dead[id] == GONE or _shelled.has(id) or _heap_ids.has(id):
+			continue
+		var b: int = id * STRIDE
+		var hx: float = _ent[b + 3]
+		var hz: float = _ent[b + 5]
+		var dx: float = pos.x - _ent[b]
+		var dz: float = pos.z - _ent[b + 2]
+		if sqrt(dx * dx + dz * dz) > r + sqrt(hx * hx + hz * hz):
+			continue
+		# standing on the ground, not on something
+		var g: float = Sim.height_at(_ent[b], _ent[b + 2]) - Craters.dip(_ent[b], _ent[b + 2])
+		if _ent[b + 1] > g + 1.5:
+			continue
+		var c: float = _ent[b + 6]
+		var s: float = _ent[b + 7]
+		var inside := 0
+		for i in 5:
+			for j in 5:
+				var lx: float = hx * (float(i) / 2.0 - 1.0)
+				var lz: float = hz * (float(j) / 2.0 - 1.0)
+				# the box's frame to the world's, as `normal_at` turns it
+				var wx: float = _ent[b] + lx * c - lz * s
+				var wz: float = _ent[b + 2] + lx * s + lz * c
+				if Vector2(wx - pos.x, wz - pos.z).length() < r:
+					inside += 1
+		var small: bool = maxf(hx, hz) < 2.0
+		if inside >= 5 or (small and inside > 0):
+			_dead[id] = GONE
+			_edited(id)
+			_leave_rubble(id, float(_squash[id]))
+			down.append(id)
+	return down
 
 # ------------------------------------------------------------ near colliders
 ## Real bodies for the structures nearest the viewer. Everything else in the
@@ -952,6 +1031,7 @@ var _spans: Array = []
 ## bridges: the pool only picks from it.
 var _span_all: Array = []
 var _span_src: Array = []
+var _span_gen := -1
 ## Where a test has put the viewer for the pools, whatever the camera says:
 ## off while x is out at 1e12.
 var _pin := Vector3(1e12, 0.0, 1e12)
@@ -993,7 +1073,8 @@ func _ready() -> void:
 ## Move the pool to wherever the viewer is. Cheap and idempotent.
 func follow(eye_in: Vector3) -> void:
 	var eye: Vector3 = _pin if _pin.x < 1e11 else eye_in
-	var decks_moved: bool = not is_same(_span_src, Sim.roads.road_bridges)
+	var decks_moved: bool = not is_same(_span_src, Sim.roads.road_bridges) \
+		or _span_gen != Sim.roads.cut_gen
 	if _near_at.distance_squared_to(eye) < 2500.0 and not decks_moved:
 		return
 	_near_at = eye
@@ -1027,8 +1108,10 @@ func follow(eye_in: Vector3) -> void:
 ## builds, so the body is where the deck is seen.
 func _index_spans() -> void:
 	_span_src = Sim.roads.road_bridges
+	_span_gen = Sim.roads.cut_gen
 	_span_all = []
-	for br in Sim.roads.road_bridges:
+	for bi in Sim.roads.road_bridges.size():
+		var br: Dictionary = Sim.roads.road_bridges[bi]
 		var pts: PackedVector2Array = br.get("pts", PackedVector2Array())
 		var ys: PackedFloat32Array = br.get("ys", PackedFloat32Array())
 		if pts.size() < 2 or ys.size() != pts.size():
@@ -1038,7 +1121,7 @@ func _index_spans() -> void:
 			var a2: Vector2 = pts[i]
 			var c2: Vector2 = pts[i + 1]
 			var run := a2.distance_to(c2)
-			if run < 0.5:
+			if run < 0.5 or Sim.roads.is_cut(bi, i):
 				continue
 			var dir := (c2 - a2) / run
 			if i == 0:
@@ -1056,7 +1139,7 @@ func _index_spans() -> void:
 
 ## The spans nearest the viewer get the bodies; the rest are switched off.
 func _follow_spans(eye: Vector3) -> void:
-	if not is_same(_span_src, Sim.roads.road_bridges):
+	if not is_same(_span_src, Sim.roads.road_bridges) or _span_gen != Sim.roads.cut_gen:
 		_index_spans()
 	var found: Array = []
 	for k in _span_all.size():

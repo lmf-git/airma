@@ -191,7 +191,10 @@ func build_country_bases() -> void:
 	if world._boot_verbose:
 		print("[bases] %d fields: the aerodromes %d ms, what is parked on them %d ms"
 			% [Sim.fields.size(), _t_build, _t_dress])
-	launch_constellation()
+	# (No constellation at boot: six satellites going round in every mode,
+	# CQB included, with nothing to use them. The sandbox puts them up, the
+	# admin page can, and so does the first ASAT launcher on the map, which
+	# has nothing else to shoot at: see `World._spawn_tank`.)
 
 
 ## What makes a strip of concrete read as somebody's base: aircraft on the
