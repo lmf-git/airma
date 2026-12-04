@@ -180,6 +180,10 @@ func _build_storey(j: int, inside: bool, yaw: float, block: bool) -> void:
 	var wall_top: float = y0 + sh - (SLAB if j == n else 0.0)
 	var panes: Array = []
 	var spots: Array = []
+	# where the walls inside meet the outside ones, so that no window is cut
+	# with a partition standing in the middle of it
+	var plan: Array = _room_plan(j) if inside else []
+	var meets: Array = _wall_meets(plan) if inside else []
 	for f in [[Vector3(1, 0, 0), Vector3(0, 0, half.y - t * 0.5), half.x, Vector3(0, 0, 1)],
 			[Vector3(1, 0, 0), Vector3(0, 0, -half.y + t * 0.5), half.x, Vector3(0, 0, -1)],
 			[Vector3(0, 0, 1), Vector3(half.x - t * 0.5, 0, 0), half.y - t, Vector3(1, 0, 0)],
@@ -188,10 +192,10 @@ func _build_storey(j: int, inside: bool, yaw: float, block: bool) -> void:
 			for b in bays(f[0], f[1], -float(f[2]), float(f[2]), fy, wall_top, t):
 				parts.append([b[0], b[1], _box(b[0], b[1], yaw), true, "wall"])
 			continue
-		_windowed_wall(parts, panes, spots, f[0], f[1], f[3], float(f[2]), fy, wall_top, yaw)
+		_windowed_wall(parts, panes, spots, f[0], f[1], f[3], float(f[2]), fy, wall_top, yaw, meets)
 	if inside:
 		_core_walls(parts, j, fy, wall_top, yaw)
-		_rooms(parts, j, fy, wall_top, yaw)
+		_rooms(parts, plan, fy, wall_top, yaw)
 		if j < _inside_n:
 			_flight(parts, j, fy, fy + sh)
 	if j == n:
@@ -771,6 +775,14 @@ func build_interior() -> void:
 	_inside_n = mini(_plan_n, INSIDE_FLOORS)
 	windows.append([])
 	var all_in: bool = _inside_n >= _plan_n
+	var from_y: float = _plan_base + _plan_sh * float(_inside_n)
+	if not all_in:
+		# a tower: what is over the last of them is the block, as it was,
+		# from there up -- in the field as one box, and taken up there before
+		# the floors under it are built, which ask the field what is outside
+		# each window (`_walled`) and found the block itself
+		Obstacles.reshape(block_id, Vector3(_block_c.x, from_y, _block_c.z), _block_half.x,
+			_block_h - (from_y - _plan_base), _block_half.y)
 	for j in range(1, _inside_n + 1):
 		# in a building no taller than that, the block is the first tile of
 		# the first floor, as it is when the floors are built by a blast
@@ -781,11 +793,7 @@ func build_interior() -> void:
 		if is_instance_valid(town.scenery) and town.scenery.has_method("hide_block"):
 			town.scenery.hide_block(block_at)
 	else:
-		# a tower: what is over the last of them is the block, as it was,
-		# from there up -- drawn, and in the field, as one box
-		var from_y: float = _plan_base + _plan_sh * float(_inside_n)
-		Obstacles.reshape(block_id, Vector3(_block_c.x, from_y, _block_c.z), _block_half.x,
-			_block_h - (from_y - _plan_base), _block_half.y)
+		# and drawn from there up
 		if is_instance_valid(town.scenery) and town.scenery.has_method("raise_block"):
 			town.scenery.raise_block(block_at, from_y - block_at.y)
 	interior = true
@@ -882,7 +890,7 @@ const HEAD := 2.2
 const WIN_HALF := 0.6
 
 func _windowed_wall(parts: Array, panes: Array, spots: Array, along: Vector3, off: Vector3,
-		out: Vector3, run: float, fy: float, top: float, yaw: float) -> void:
+		out: Vector3, run: float, fy: float, top: float, yaw: float, meets := []) -> void:
 	var t := TownSet.WALL_T
 	var face_sgn: float = out.z if bool(core["along_x"]) else out.x
 	var along_core: bool = (absf(along.x) > 0.5) == bool(core["along_x"])
@@ -891,6 +899,11 @@ func _windowed_wall(parts: Array, panes: Array, spots: Array, along: Vector3, of
 		for sp in core_spans():
 			if absf(float(sp[0]) - face_sgn) < 0.1:
 				keep_out.append([float(sp[1]), float(sp[2])])
+	# and where a wall inside comes up against this one
+	var out_sgn: float = out.x + out.z
+	for mt in meets:
+		if bool(mt[0]) == along_core and absf(float(mt[1]) - out_sgn) < 0.1:
+			keep_out.append([float(mt[2]) - CORE_T * 0.5 - 0.15, float(mt[2]) + CORE_T * 0.5 + 0.15])
 	var pitch: float = Facade.window_pitch(style)
 	var nb: int = int((run * 2.0 - 2.0) / pitch)
 	var cuts: Array = []
@@ -902,6 +915,10 @@ func _windowed_wall(parts: Array, panes: Array, spots: Array, along: Vector3, of
 		for ko in keep_out:
 			if u + WIN_HALF > float(ko[0]) and u - WIN_HALF < float(ko[1]):
 				clear = false
+		# and not in a wall another building stands against: terraced
+		# blocks overlap, and their windows looked into the next one's walls
+		if clear and _walled(off + along * u + Vector3(0, fy + (SILL + HEAD) * 0.5, 0), out):
+			clear = false
 		if clear:
 			cuts.append(u)
 	var from: float = -run
@@ -921,20 +938,43 @@ func _windowed_wall(parts: Array, panes: Array, spots: Array, along: Vector3, of
 	for b in bays(along, off, from, run, fy, top, t):
 		parts.append([b[0], b[1], _box(b[0], b[1], yaw), true, "wall"])
 
+## Is there anything solid across the line through a window's middle `c`
+## (the frame), from a metre inside it to a metre and a half out? Nothing of
+## the building's own is there while its walls are going up -- the window's
+## own hole is in the way of nothing -- so it is somebody else's.
+func _walled(c: Vector3, out: Vector3) -> bool:
+	return Obstacles.segment(frame * (c - out * 1.0), frame * (c + out * 1.5)) < 1.0
+
 ## The glass in a storey's windows: one mesh, gone with the storey or the
 ## first blast that reaches it.
+##
+## Each pane its own, in `TownSet.panes` with the ground floor's: they were
+## one mesh for the storey that no round was ever asked about, so a window
+## on the ground floor could be shot out and none above it could. (And it was
+## hung half a pane low, across the sill.)
+static var _pane_meshes := {}
+
 func _glaze(mi: MeshInstance3D, panes: Array) -> void:
-	var st := MeshKit.begin()
 	for pv in panes:
 		var mid: Vector3 = pv[0]
 		var along: Vector3 = pv[1]
 		var is_x: bool = absf(along.x) > 0.5
-		var size := Vector3(WIN_HALF * 2.0, HEAD - SILL, 0.02) if is_x \
-			else Vector3(0.02, HEAD - SILL, WIN_HALF * 2.0)
-		MeshKit.box(st, size, mid - Vector3(0, (HEAD - SILL) * 0.5, 0))
-	var glass := MeshKit.mi(MeshKit.finish(st, TownSet.glass_material()), "Panes")
-	glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.add_child(glass)
+		if not _pane_meshes.has(is_x):
+			var bm := BoxMesh.new()
+			bm.size = Vector3(WIN_HALF * 2.0, HEAD - SILL, 0.02) if is_x \
+				else Vector3(0.02, HEAD - SILL, WIN_HALF * 2.0)
+			_pane_meshes[is_x] = bm
+		var g := MeshInstance3D.new()
+		g.name = "Pane"
+		g.mesh = _pane_meshes[is_x]
+		g.material_override = TownSet.glass_material()
+		g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.add_child(g)
+		# the storey's mesh stands at the building's frame
+		g.transform = Transform3D(Basis(), mid)
+		var n_l := Vector3(0, 0, 1) if is_x else Vector3(1, 0, 0)
+		TownSet.panes.append([g, frame * mid, (frame.basis * n_l).normalized(),
+			(frame.basis * along).normalized(), WIN_HALF, (HEAD - SILL) * 0.5])
 
 ## A wall across the building `d` in from the stair wall, from `s0` to `s1`,
 ## with doorways in it ([where, half width] each), a storey high.
@@ -1007,7 +1047,8 @@ func _shaft_walls(parts: Array, fy: float, top: float, yaw: float) -> void:
 ## The rooms on floor `j`: open, cut in two across the middle, or a corridor
 ## down the length with rooms off it -- whichever the floor is given, chosen
 ## the same way on every machine.
-func _rooms(parts: Array, j: int, fy: float, top: float, yaw: float) -> void:
+func _room_plan(j: int) -> Array:
+	var out: Array = []
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(Vector3i(roundi(block_at.x), roundi(block_at.z), j))
 	var run: float = core["run"]
@@ -1019,7 +1060,7 @@ func _rooms(parts: Array, j: int, fy: float, top: float, yaw: float) -> void:
 	var s_a: float = core["s_a"]
 	var s_b: float = core["s_b"]
 	if roll < 0.2:
-		return
+		return out
 	# a corridor in front of the lift's doors would be a wall in front of them
 	var lift_room: bool = not core.has("shaft") \
 		or depth - SHAFT - ((d_in + depth) * 0.5 + 0.9) > 2.5
@@ -1029,9 +1070,9 @@ func _rooms(parts: Array, j: int, fy: float, top: float, yaw: float) -> void:
 		if core.has("shaft") and absf(sv - (float(core["shaft"]["s0"]) + SHAFT * 0.5)) < SHAFT:
 			sv = float(core["shaft"]["s1"]) + 1.5
 		if sv > s_hi - 1.5:
-			return
-		_cross_wall(parts, sv, 0.0, depth, [rng.randf_range(1.5, depth - 1.5)], fy, top, yaw)
-		return
+			return out
+		out.append(["cross", sv, 0.0, depth, [rng.randf_range(1.5, depth - 1.5)]])
+		return out
 	# a corridor down the middle of what the stairwell leaves
 	var dc: float = (d_in + depth) * 0.5
 	var c_half := 0.9
@@ -1056,19 +1097,57 @@ func _rooms(parts: Array, j: int, fy: float, top: float, yaw: float) -> void:
 			if fm + DOOR_GAP > sh0 - 0.2 and fm - DOOR_GAP < sh1 + 0.2:
 				fm = sh1 + DOOR_GAP if sh1 + DOOR_GAP < b - 0.6 else sh0 - DOOR_GAP
 		far_doors.append([fm, DOOR_GAP * 0.5])
-	_wall_with_gaps(parts, dc - c_half, s_lo, s_hi, near_doors, fy, top, yaw, false)
-	_wall_with_gaps(parts, dc + c_half, s_lo, s_hi, far_doors, fy, top, yaw, false)
+	out.append(["along", dc - c_half, s_lo, s_hi, near_doors])
+	out.append(["along", dc + c_half, s_lo, s_hi, far_doors])
 	for cv in cuts:
 		var c: float = cv
 		# not through the stairwell's ways in, nor the lift
-		var near_ok: bool = (c < s_a - 0.3 or c > s_b + 0.3)
-		if near_ok:
-			_cross_wall(parts, c, d_in, dc - c_half, [], fy, top, yaw)
+		if c < s_a - 0.3 or c > s_b + 0.3:
+			out.append(["cross", c, d_in, dc - c_half, []])
 		var far_ok := true
 		if core.has("shaft"):
 			far_ok = c < float(core["shaft"]["s0"]) - 0.4 or c > float(core["shaft"]["s1"]) + 0.4
 		if far_ok:
-			_cross_wall(parts, c, dc + c_half, depth, [], fy, top, yaw)
+			out.append(["cross", c, dc + c_half, depth, []])
+	return out
+
+## The rooms on a floor, as `_room_plan` laid them out.
+func _rooms(parts: Array, plan: Array, fy: float, top: float, yaw: float) -> void:
+	for w in plan:
+		if String(w[0]) == "cross":
+			_cross_wall(parts, float(w[1]), float(w[2]), float(w[3]), (w[4] as Array).duplicate(), fy, top, yaw)
+		else:
+			_wall_with_gaps(parts, float(w[1]), float(w[2]), float(w[3]), (w[4] as Array).duplicate(),
+				fy, top, yaw, false)
+
+## Where the walls inside a floor (its rooms, and the stairwell's) come up
+## against its outside walls: [on a face along the stair wall, that face's
+## outward sign in the frame, where along the face] each.
+func _wall_meets(plan: Array) -> Array:
+	var out: Array = []
+	var sg: float = core["sgn"]
+	var depth: float = core["depth"]
+	var run: float = core["run"]
+	var half_d: float = half.y if bool(core["along_x"]) else half.x
+	var walls: Array = plan.duplicate()
+	# the stairwell's wall runs from the end of the building
+	walls.append(["along", 2.0 * LANE + CORE_T * 0.5, float(core["s_a"]), float(core["s_b"]), []])
+	for w in walls:
+		if String(w[0]) == "cross":
+			# across the building at s: it meets the stair wall's face at d 0,
+			# and the one across from it at the full depth
+			if float(w[2]) <= 0.05:
+				out.append([true, sg, float(w[1])])
+			if float(w[3]) >= depth - 0.05:
+				out.append([true, -sg, float(w[1])])
+		else:
+			# along it at d: it meets the ends, where s runs out
+			var u: float = sg * (half_d - TownSet.WALL_T - float(w[1]))
+			if float(w[2]) <= -run + TownSet.WALL_T + 0.1:
+				out.append([false, -1.0, u])
+			if float(w[3]) >= run - TownSet.WALL_T - 0.1:
+				out.append([false, 1.0, u])
+	return out
 
 ## Flight `j`, from floor `j` (at `y0`) to the one over it (at `y1`): in lane
 ## `j` % 2, up from the near landing for even `j` and back from the far one

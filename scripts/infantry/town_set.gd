@@ -189,6 +189,7 @@ func _smash(id: int, push: Vector3) -> void:
 	dir = dir.normalized() if dir.length() > 0.1 else Vector3.FORWARD
 	Effects.dust(world, at + Vector3(0, 0.8, 0), 2.2)
 	Sfx.play_at(world, "thump", at, -4.0, randf_range(1.2, 1.6), 300.0)
+	shatter_on(mi)
 	if kind == "car" or kind == "truck":
 		# flattened where it stands
 		mi.scale = Vector3(1.08, 0.42, 1.05)
@@ -240,6 +241,7 @@ func undermine(at: Vector3, r: float, reach: float) -> void:
 			if (_breaks[id] as Array)[0] == mi:
 				Obstacles.remove(int(id))
 				_breaks.erase(id)
+		shatter_on(mi)
 		var mat: Material = StreetCars.debris_material(mi.mesh)
 		var away := Vector3(p.x - at.x, 0.0, p.z - at.z)
 		away = away.normalized() if away.length() > 0.1 else Vector3.FORWARD
@@ -282,6 +284,7 @@ func flatten(at: Vector3, r: float) -> int:
 			continue
 		mi.set_meta("flat", true)
 		down[mi] = true
+		shatter_on(mi, false)
 		# pressed into its own footprint, and thrown a little out of true
 		var b: Basis = mi.global_transform.basis.rotated(Vector3.UP, randf_range(-0.3, 0.3))
 		mi.global_transform = Transform3D(b.scaled(Vector3(1.08, 0.1, 1.08)), p)
@@ -414,7 +417,10 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			# Two crates, one on the other: boards, with the battens round the
 			# corners and across the middle that hold a crate together. Now
 			# and then the army's, painted.
-			var army_box: bool = _rng.randf() < 0.35
+			# from where it stands, not from the town's own dice: one more
+			# throw of those here and every building after it came out
+			# different from the town it was
+			var army_box: bool = absi(hash(Vector2i(roundi(at.x * 4.0), roundi(at.z * 4.0)))) % 100 < 35
 			var frame := MeshKit.begin()
 			var lo_c := Vector3(0, 0.55, 0)
 			var hi_c := Vector3(0.1, 1.5, -0.05)
@@ -436,6 +442,7 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			var paint: Color = StreetCars.TAXI.get(faction, Color.YELLOW) if style == "taxi" \
 				else tones[_rng.randi() % tones.size()]
 			_place_mesh(at, yaw, StreetCars.car(style, paint, faction))
+			_glaze_prop(_last_mesh, StreetCars.glazing(style), style)
 			for sb in StreetCars.solids(style):
 				_solid(at + Basis(Vector3.UP, yaw) * (sb[1] as Vector3), sb[0], yaw, kind)
 		"truck":
@@ -444,6 +451,7 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			var boxc: Color = [Color(0.86, 0.86, 0.84), Color(0.80, 0.78, 0.70), Color(0.30, 0.42, 0.62),
 				Color(0.62, 0.20, 0.14)][_rng.randi() % 4]
 			_place_mesh(at, yaw, StreetCars.lorry(tones[_rng.randi() % tones.size()], boxc, faction))
+			_glaze_prop(_last_mesh, StreetCars.lorry_glazing(), "lorry")
 			for sb in StreetCars.lorry_solids():
 				_solid(at + Basis(Vector3.UP, yaw) * (sb[1] as Vector3), sb[0], yaw, kind)
 		"army":
@@ -470,6 +478,8 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			for lvl in (2 if faction == "uk" else 1):
 				MeshKit.box(glass, Vector3(2.54, 0.75, 9.4), Vector3(0, 1.75 + lvl * 1.85, 0))
 			_mesh(at, yaw, glass, MeshKit.mat(Color(0.07, 0.09, 0.11), 0.2, 0.6))
+			var decks: int = 2 if faction == "uk" else 1
+			_glaze_prop(_last_mesh, StreetCars.bus_glazing(decks), "bus%d" % decks)
 			_solid(at, Vector3(2.5, tall, 10.4), yaw, kind)
 		"container":
 			MeshKit.box(st, Vector3(2.44, 2.6 + DEEP, 6.06), Vector3(0, 1.3, 0) + d)
@@ -872,6 +882,11 @@ func _hollow(id: int) -> void:
 			for hs in held:
 				if wu + 0.8 > float(hs[0]) and wu - 0.8 < float(hs[1]):
 					room = false
+			# nor where another building stands against this wall
+			if room:
+				var wc: Vector3 = a_l * wu + n_l * off + Vector3(0, (sill + lintel) * 0.5, 0)
+				if Obstacles.segment(o + bs * (wc - n_l * 1.0), o + bs * (wc + n_l * 1.5)) < 1.0:
+					room = false
 			if room and absf(wu) < run - 1.8:
 				cuts.append([wu, 0.8, sill])
 		cuts.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
@@ -978,19 +993,24 @@ static func glass_hit(a: Vector3, b: Vector3) -> void:
 			continue
 		var t: float = d0 / (d0 - d1) if absf(d0 - d1) > 1e-6 else 0.0
 		var q: Vector3 = a.lerp(b, t) - c
-		if absf(q.dot(p[3])) <= float(p[4]) and absf(q.y) <= float(p[5]):
+		var up: Vector3 = p[6] if p.size() > 6 else Vector3.UP
+		if absf(q.dot(p[3])) <= float(p[4]) and absf(q.dot(up)) <= float(p[5]):
 			_shatter(i)
 
 ## Everything glazed within `r` of a blast goes.
 static func glass_blast(at: Vector3, r: float) -> void:
+	# a street of cars has a great many panes in it: the first few nearest
+	# throw their shards and are heard, and the rest just go
+	var n := 0
 	for i in range(panes.size() - 1, -1, -1):
 		var p: Array = panes[i]
 		if not is_instance_valid(p[0]):
 			panes.remove_at(i)
 		elif (p[1] as Vector3).distance_to(at) < r:
-			_shatter(i)
+			_shatter(i, n < 16)
+			n += 1
 
-static func _shatter(i: int) -> void:
+static func _shatter(i: int, loud := true) -> void:
 	var p: Array = panes[i]
 	panes.remove_at(i)
 	var mi: Node3D = p[0]
@@ -998,13 +1018,17 @@ static func _shatter(i: int) -> void:
 		return
 	var world: Node = mi.get_tree().current_scene
 	var c: Vector3 = p[1]
+	var up: Vector3 = p[6] if p.size() > 6 else Vector3.UP
+	if not loud:
+		mi.queue_free()
+		return
 	Sfx.play_at(world, "glass", c, -4.0, randf_range(0.9, 1.15), 70.0)
 	# a few shards out of the frame, both ways, glinting as they go
 	for k in 6:
 		var st := MeshKit.begin()
 		MeshKit.box(st, Vector3(randf_range(0.08, 0.3), randf_range(0.08, 0.35), 0.015), Vector3.ZERO)
 		var d := Effects.Debris.new()
-		d.add_child(MeshKit.mi(MeshKit.finish(st, _glass_mat), "Shard"))
+		d.add_child(MeshKit.mi(MeshKit.finish(st, glass_material()), "Shard"))
 		d.vel = (p[2] as Vector3) * randf_range(-3.0, 3.0) + Vector3(randf_range(-1, 1), randf_range(-0.5, 1.5),
 			randf_range(-1, 1))
 		d.spin = Vector3(randf_range(-9, 9), randf_range(-9, 9), randf_range(-9, 9))
@@ -1012,8 +1036,48 @@ static func _shatter(i: int) -> void:
 		d.life = 25.0
 		world.add_child(d)
 		d.global_position = c + (p[3] as Vector3) * randf_range(-float(p[4]), float(p[4])) \
-			+ Vector3(0, randf_range(-float(p[5]), float(p[5])), 0)
+			+ up * randf_range(-float(p[5]), float(p[5]))
 	mi.queue_free()
+
+## Every pane hung on `n` or anything under it goes: a car crushed, flattened
+## or thrown about has none left in it.
+static func shatter_on(n: Node, loud := true) -> void:
+	if not is_instance_valid(n):
+		return
+	for i in range(panes.size() - 1, -1, -1):
+		var p: Array = panes[i]
+		if not is_instance_valid(p[0]):
+			panes.remove_at(i)
+		elif n.is_ancestor_of(p[0]):
+			_shatter(i, loud)
+
+## The panes `quads` ([a, b, c, d] in `mi`'s own frame: `StreetCars.glazing`)
+## hung on `mi`, each its own, and each in `panes` -- a pane on a slope (a
+## windscreen) with which way is up along it.
+func _glaze_prop(mi: MeshInstance3D, quads: Array, which: String) -> void:
+	if not is_instance_valid(mi):
+		return
+	var xf: Transform3D = mi.global_transform
+	for i in quads.size():
+		var q: Array = quads[i]
+		var g := MeshInstance3D.new()
+		g.name = "Pane"
+		g.mesh = StreetCars.pane_mesh("%s|%d" % [which, i], q)
+		g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.add_child(g)
+		var w: Array = []
+		for v in q:
+			w.append(xf * (v as Vector3))
+		var c: Vector3 = (w[0] + w[1] + w[2] + w[3]) * 0.25
+		var along: Vector3 = ((w[1] as Vector3) - (w[0] as Vector3)).normalized()
+		var rise: Vector3 = ((w[2] as Vector3) + (w[3] as Vector3) - (w[0] as Vector3) - (w[1] as Vector3)) * 0.5
+		var up: Vector3 = (rise - along * rise.dot(along)).normalized()
+		var hw := 0.0
+		var hh := 0.0
+		for v in w:
+			hw = maxf(hw, absf(((v as Vector3) - c).dot(along)))
+			hh = maxf(hh, absf(((v as Vector3) - c).dot(up)))
+		panes.append([g, c, along.cross(up).normalized(), along, hw, hh, up])
 
 ## One length of a ground floor's wall, from `from` to `to` along `along` and
 ## `y0` to `y1` up it, in the building's own frame.
@@ -1148,6 +1212,7 @@ func _fall_props() -> void:
 			continue
 		var m := mi as MeshInstance3D
 		m.set_meta("flat", true)
+		shatter_on(m)
 		var p: Vector3 = m.global_position
 		var b: Basis = m.global_transform.basis.rotated(Vector3.UP, randf_range(-0.25, 0.25))
 		m.global_transform = Transform3D(b.scaled(Vector3(1.04, PROP_HEAP, 1.04)), p)

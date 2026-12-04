@@ -132,6 +132,16 @@ static func car(style: String, paint: Color, faction := "") -> ArrayMesh:
 	# ---- the lower body, its outline round from the front bumper ----
 	var p := PackedVector2Array()
 	var bonnet_z: float = float(d["ws0"])
+	var rs0: float = d["rs0"]
+	var tail_z: float = float(d["tail"]) - 0.05 if style == "saloon" or style == "taxi" else back - 0.10
+	# The cabin is open down to its floor between the screen and the back of
+	# it: through the glass there are seats in it, and a dashboard and a wheel,
+	# where there was a dark lump. Its floor is raised over the wheels, where
+	# an arch comes up under it.
+	var cab_f: float = bonnet_z + 0.04
+	var cab_b: float = minf(rs0, tail_z - 0.02) - 0.04
+	var lo: float = minf(cl + 0.30, belt - 0.25)
+	var steps: Array = _cabin_floor(wz, r, cab_f, cab_b, lo, belt)
 	p.append(Vector2(front + 0.06, cl + 0.10))
 	# under it, with the arches cut out of the sill
 	for zc in wz:
@@ -145,7 +155,14 @@ static func car(style: String, paint: Color, faction := "") -> ArrayMesh:
 	p.append(Vector2(back, cl + 0.42))
 	# the tail: a boot, a hatch, or the back of a van or a pickup's bed
 	p.append(Vector2(back - 0.05, belt - 0.02))
-	p.append(Vector2(float(d["tail"]) - 0.05 if style == "saloon" or style == "taxi" else back - 0.10, belt + 0.02))
+	p.append(Vector2(tail_z, belt + 0.02))
+	# down into the cabin at the back of it, along its floor, up at the front
+	p.append(Vector2(cab_b, belt))
+	for i in range(steps.size() - 1, -1, -1):
+		var sg: Array = steps[i]
+		p.append(Vector2(float(sg[1]), float(sg[2])))
+		p.append(Vector2(float(sg[0]), float(sg[2])))
+	p.append(Vector2(cab_f, belt))
 	p.append(Vector2(bonnet_z, belt))
 	# the bonnet falls away to the nose
 	p.append(Vector2(front + 0.30, belt - 0.12))
@@ -153,30 +170,35 @@ static func car(style: String, paint: Color, faction := "") -> ArrayMesh:
 	p.append(Vector2(front, cl + 0.40))
 	st.set_color(paint)
 	_extrude(st, p, hw, hw)
-	# ---- the glass, and the pillars and roof over it ----
+	# the doors, standing up either side of the cabin's well
+	for sx in [-1.0, 1.0]:
+		MeshKit.box(st, Vector3(0.06, belt - lo, cab_b - cab_f), Vector3(sx * (hw - 0.03), (belt + lo) * 0.5,
+			(cab_f + cab_b) * 0.5))
+	# ---- the pillars and the roof round the glass (the glass is its own:
+	# `glazing`, a pane at a time, put in by `TownSet`) ----
 	var gb: float = hw - 0.05
 	var gr: float = hw - float(d["lean"])
 	var ws0: float = d["ws0"]
 	var ws1: float = d["ws1"]
 	var rs1: float = d["rs1"]
-	var rs0: float = d["rs0"]
-	var g := PackedVector2Array([Vector2(ws0, belt), Vector2(ws1, roof), Vector2(rs1, roof), Vector2(rs0, belt)])
-	st.set_color(GLASS)
-	_extrude(st, g, gb, gr, belt, roof)
 	st.set_color(paint)
 	var lift := 0.012
-	# A pillars, along the edge of the screen
-	_strip(st, Vector2(ws0, belt), Vector2(ws1, roof), 0.10, 1.0, gb, gr, belt, roof, lift)
-	# B pillar between the doors, and a C pillar at the back of the glass
 	var bz: float = lerpf(ws1, rs1, 0.42)
-	_strip(st, Vector2(bz, belt), Vector2(bz, roof), 0.11, 0.0, gb, gr, belt, roof, lift)
-	if style == "saloon" or style == "taxi" or style == "estate" or style == "suv":
-		var cz: float = lerpf(ws1, rs1, 0.80)
-		_strip(st, Vector2(cz, belt), Vector2(cz, roof), 0.09, 0.0, gb, gr, belt, roof, lift)
-	_strip(st, Vector2(rs0, belt), Vector2(rs1, roof), 0.24 if style in ["saloon", "taxi"] else 0.14, -1.0,
-		gb, gr, belt, roof, lift)
+	for sx in [-1.0, 1.0]:
+		# A pillars, along the edge of the screen
+		_pillar(st, Vector2(ws0, belt), Vector2(ws1, roof), 0.10, 1.0, gb, gr, belt, roof, lift, sx)
+		# B pillar between the doors, and a C pillar at the back of the glass
+		_pillar(st, Vector2(bz, belt), Vector2(bz, roof), 0.11, 0.0, gb, gr, belt, roof, lift, sx)
+		if style == "saloon" or style == "taxi" or style == "estate" or style == "suv":
+			var cz: float = lerpf(ws1, rs1, 0.80)
+			_pillar(st, Vector2(cz, belt), Vector2(cz, roof), 0.09, 0.0, gb, gr, belt, roof, lift, sx)
+		_pillar(st, Vector2(rs0, belt), Vector2(rs1, roof), 0.24 if style in ["saloon", "taxi"] else 0.14, -1.0,
+			gb, gr, belt, roof, lift, sx)
 	# the roof, a skin over the top of the glass
 	MeshKit.box(st, Vector3(gr * 2.0 + 0.03, 0.05, rs1 - ws1 + 0.06), Vector3(0, roof + 0.01, (ws1 + rs1) * 0.5))
+	# ---- inside ----
+	var inn := MeshKit.begin()
+	_cabin(inn, style, d, paint, faction, steps, cab_f, cab_b, gb, gr)
 	if bool(d["cargo"]):
 		# a van's box behind the cab, as tall as the cab
 		var cb := PackedVector2Array([Vector2(rs0, belt), Vector2(rs0, roof), Vector2(back - 0.08, roof),
@@ -234,6 +256,8 @@ static func car(style: String, paint: Color, faction := "") -> ArrayMesh:
 		for sx in [-1.0, 1.0]:
 			_wheel(st, Vector3(sx * (hw - 0.11), r, float(zc)), r, 0.22, sx)
 	var m: ArrayMesh = MeshKit.finish(st, material())
+	inn.commit(m)
+	m.surface_set_material(m.get_surface_count() - 1, cabin_material())
 	_cache[key] = m
 	return m
 
@@ -382,17 +406,6 @@ static func _extrude(st: SurfaceTool, poly: PackedVector2Array, w0: float, w1: f
 		thick.append(lerpf(w0, w1, t))
 	MeshKit.prism(st, poly, Vector3(0, 0, 1), Vector3(0, 1, 0), Vector3(1, 0, 0), thick)
 
-## A pillar: a strip `wide` along the line from `a` to `b` on the side of the
-## glass, standing `lift` proud of it: behind the line (`align` 1), in front
-## of it (-1) or across it (0). Kept a centimetre in from the glass's edge,
-## where its own edge would otherwise lie in the screen and fight it.
-static func _strip(st: SurfaceTool, a: Vector2, b: Vector2, wide: float, align: float, gb: float,
-		gr: float, y0: float, y1: float, lift: float) -> void:
-	var dz := Vector2(wide * 0.5, 0.0)
-	var mid := Vector2((wide * 0.5 + 0.01) * align, 0.0)
-	var poly := PackedVector2Array([a + mid - dz, b + mid - dz, b + mid + dz, a + mid + dz])
-	_extrude(st, poly, gb + lift, gr + lift, y0, y1)
-
 ## A wheel on the axle across x: the tyre, and the hub on the side `side` faces.
 static func _wheel(st: SurfaceTool, c: Vector3, r: float, w: float, side: float) -> void:
 	var seg := 14
@@ -416,3 +429,232 @@ static func _wheel(st: SurfaceTool, c: Vector3, r: float, w: float, side: float)
 		st.set_color(TYRE)
 		var oi := -o
 		MeshKit.quad_n(st, c + oi + d0 * r, c + oi + d1 * r, c + oi, c + oi, -nn)
+
+## A pillar on side `sx` (-1 or 1) of the glass: a strip `wide` along the line
+## from `a` to `b`, behind it (`align` 1), in front (-1) or across it (0),
+## from a little inside the glass to `lift` proud of it. They were slabs the
+## width of the car, which did not matter while the glass was a dark lump and
+## was a wall across the windscreen once it could be seen through.
+static func _pillar(st: SurfaceTool, a: Vector2, b: Vector2, wide: float, align: float, gb: float,
+		gr: float, y0: float, y1: float, lift: float, sx: float) -> void:
+	var dz := Vector2(wide * 0.5, 0.0)
+	var mid := Vector2((wide * 0.5 + 0.01) * align, 0.0)
+	var poly: Array = [a + mid - dz, b + mid - dz, b + mid + dz, a + mid + dz]
+	var outer: Array = []
+	var inner: Array = []
+	var c := Vector3.ZERO
+	for q in poly:
+		var t: float = clampf(((q as Vector2).y - y0) / maxf(y1 - y0, 0.001), 0.0, 1.0)
+		var w: float = lerpf(gb, gr, t)
+		outer.append(Vector3(sx * (w + lift), (q as Vector2).y, (q as Vector2).x))
+		inner.append(Vector3(sx * (w - 0.05), (q as Vector2).y, (q as Vector2).x))
+		c += outer[-1] + inner[-1]
+	c /= 8.0
+	MeshKit.quad(st, outer[0], outer[1], outer[2], outer[3], c)
+	MeshKit.quad(st, inner[0], inner[1], inner[2], inner[3], c)
+	for i in 4:
+		var j: int = (i + 1) % 4
+		MeshKit.quad(st, outer[i], outer[j], inner[j], inner[i], c)
+
+## The cabin's floor from `z0` to `z1`: [from, to, height] along it, at `lo`
+## and raised where a wheel arch comes up under it.
+static func _cabin_floor(wz: Array, r: float, z0: float, z1: float, lo: float, belt: float) -> Array:
+	var ra: float = r + 0.07
+	var hi: float = minf(r + ra * 0.92 + 0.05, belt - 0.08)
+	var cuts: Array = [z0, z1]
+	var raised: Array = []
+	for zc in wz:
+		var a: float = float(zc) - ra - 0.04
+		var b: float = float(zc) + ra + 0.04
+		if b > z0 and a < z1 and hi > lo:
+			raised.append([a, b])
+			cuts.append(clampf(a, z0, z1))
+			cuts.append(clampf(b, z0, z1))
+	cuts.sort()
+	var out: Array = []
+	for i in cuts.size() - 1:
+		var a2: float = cuts[i]
+		var b2: float = cuts[i + 1]
+		if b2 - a2 < 0.01:
+			continue
+		var m: float = (a2 + b2) * 0.5
+		var h: float = lo
+		for rr in raised:
+			if m > float(rr[0]) and m < float(rr[1]):
+				h = hi
+		if not out.is_empty() and absf(float(out[-1][2]) - h) < 1e-4:
+			out[-1][1] = b2
+		else:
+			out.append([a2, b2, h])
+	return out
+
+static var _cabin_mat: ShaderMaterial = null
+
+## What the inside of a car is covered in: cloth and vinyl, the colours the
+## mesh's own.
+static func cabin_material() -> ShaderMaterial:
+	if _cabin_mat == null:
+		_cabin_mat = PropSkin.mat(PropSkin.CLOTH, Color.WHITE, 0.95, 0.0, 1.0, true)
+	return _cabin_mat
+
+## Inside a car: carpet, the door cards, the dashboard and the wheel -- on
+## the right in Britain -- the front seats, a bench behind them where there
+## is the room, and the headlining.
+static func _cabin(inn: SurfaceTool, style: String, d: Dictionary, paint: Color, faction: String,
+		steps: Array, cab_f: float, cab_b: float, gb: float, gr: float) -> void:
+	var hw: float = float(d["w"]) * 0.5
+	var belt: float = d["belt"]
+	var roof: float = d["roof"]
+	var ws1: float = d["ws1"]
+	var rs1: float = d["rs1"]
+	var lo: float = INF
+	for sg in steps:
+		lo = minf(lo, float(sg[2]))
+	var trims: Array = [Color(0.13, 0.13, 0.14), Color(0.42, 0.37, 0.30), Color(0.24, 0.17, 0.12)]
+	var seat_c: Color = trims[absi(hash(paint.to_html(false) + style)) % trims.size()]
+	inn.set_color(Color(0.09, 0.09, 0.09))
+	for sg in steps:
+		MeshKit.box(inn, Vector3(gb * 2.0 - 0.10, 0.02, float(sg[1]) - float(sg[0])),
+			Vector3(0, float(sg[2]) + 0.01, (float(sg[0]) + float(sg[1])) * 0.5))
+	inn.set_color(seat_c.darkened(0.35))
+	for sx in [-1.0, 1.0]:
+		MeshKit.box(inn, Vector3(0.02, belt - lo, cab_b - cab_f), Vector3(sx * (hw - 0.07), (belt + lo) * 0.5,
+			(cab_f + cab_b) * 0.5))
+	# the dashboard, across under the screen
+	var dash_d := 0.42
+	inn.set_color(Color(0.06, 0.06, 0.07))
+	MeshKit.box(inn, Vector3(gb * 2.0 - 0.12, belt + 0.07 - (lo + 0.25), dash_d),
+		Vector3(0, (belt + 0.07 + lo + 0.25) * 0.5, cab_f + dash_d * 0.5))
+	# the front seats, and the wheel in front of the driver's
+	var zf: float = clampf(ws1 + 0.55, cab_f + dash_d + 0.45, cab_b - 0.30)
+	var sxw: float = hw * 0.48
+	for sx in [-1.0, 1.0]:
+		_seat(inn, Vector3(sx * sxw, lo, zf), 0.50, belt, roof, seat_c, true)
+	var drv: float = 1.0 if faction == "uk" else -1.0
+	inn.set_color(Color(0.05, 0.05, 0.05))
+	_ring(inn, Vector3(drv * sxw, belt + 0.04, lerpf(cab_f + dash_d, zf, 0.25)), 0.18,
+		Vector3(0, 0.5, 1).normalized())
+	# the console between them
+	inn.set_color(Color(0.07, 0.07, 0.08))
+	MeshKit.box(inn, Vector3(0.20, 0.24, 0.55), Vector3(0, lo + 0.12, zf - 0.10))
+	# a bench behind, if the cabin goes back that far
+	var zr: float = minf(cab_b - 0.32, zf + 1.0)
+	if zr - zf > 0.65:
+		_seat(inn, Vector3(0, lo, zr), gb * 2.0 - 0.24, belt, roof, seat_c, false)
+	inn.set_color(Color(0.55, 0.53, 0.50))
+	MeshKit.box(inn, Vector3(gr * 2.0 - 0.04, 0.02, rs1 - ws1), Vector3(0, roof - 0.03, (ws1 + rs1) * 0.5))
+
+## A seat `wide` across with its front edge's middle over `at` (on the
+## floor): its frame, cushion, back, and a headrest -- one, or two on a bench.
+static func _seat(inn: SurfaceTool, at: Vector3, wide: float, belt: float, roof: float, col: Color,
+		single: bool) -> void:
+	var fl: float = at.y
+	inn.set_color(col.darkened(0.5))
+	MeshKit.box(inn, Vector3(wide * 0.7, 0.14, 0.36), Vector3(at.x, fl + 0.07, at.z))
+	inn.set_color(col)
+	MeshKit.box(inn, Vector3(wide, 0.11, 0.48), Vector3(at.x, fl + 0.195, at.z))
+	var top: float = minf(belt + 0.30, roof - 0.30)
+	MeshKit.box(inn, Vector3(wide, top - (fl + 0.25), 0.12), Vector3(at.x, (top + fl + 0.25) * 0.5, at.z + 0.26))
+	var heads: Array = [0.0] if single else [-wide * 0.3, wide * 0.3]
+	for hx in heads:
+		MeshKit.box(inn, Vector3(0.24, 0.16, 0.10), Vector3(at.x + float(hx), minf(top + 0.12, roof - 0.14),
+			at.z + 0.28))
+
+## A steering wheel: a flat ring `r` across at `c`, facing `n`, seen from
+## either side.
+static func _ring(inn: SurfaceTool, c: Vector3, r: float, n: Vector3) -> void:
+	var u := Vector3.RIGHT
+	var v: Vector3 = n.cross(u).normalized()
+	var seg := 14
+	for k in seg:
+		var a0: float = TAU * float(k) / float(seg)
+		var a1: float = TAU * float(k + 1) / float(seg)
+		var d0: Vector3 = u * cos(a0) + v * sin(a0)
+		var d1: Vector3 = u * cos(a1) + v * sin(a1)
+		var p0: Vector3 = c + d0 * r
+		var p1: Vector3 = c + d1 * r
+		var q0: Vector3 = c + d0 * (r - 0.035)
+		var q1: Vector3 = c + d1 * (r - 0.035)
+		MeshKit.quad_n(inn, p0, p1, q1, q0, n)
+		MeshKit.quad_n(inn, p0, p1, q1, q0, -n)
+	# the spoke across, and the column down into the dash
+	MeshKit.box(inn, Vector3(r * 2.0 - 0.04, 0.03, 0.02), c)
+	MeshKit.box(inn, Vector3(0.05, 0.05, 0.25), c - n * 0.13)
+
+# --------------------------------------------------------------------- glass
+## The panes of a car of `style`, in its own frame: [a, b, c, d] each, a to b
+## along its bottom edge and d over a. `TownSet` hangs each on the car on its
+## own, so a round through one breaks that one.
+static func glazing(style: String) -> Array:
+	var d := dims(style)
+	var hw: float = float(d["w"]) * 0.5
+	var gb: float = hw - 0.05
+	var gr: float = hw - float(d["lean"])
+	var belt: float = d["belt"]
+	var roof: float = d["roof"]
+	var ws0: float = d["ws0"]
+	var ws1: float = d["ws1"]
+	var rs0: float = d["rs0"]
+	var rs1: float = d["rs1"]
+	var bz: float = lerpf(ws1, rs1, 0.42)
+	var out: Array = []
+	out.append([Vector3(-gb, belt, ws0), Vector3(gb, belt, ws0), Vector3(gr, roof, ws1), Vector3(-gr, roof, ws1)])
+	if not bool(d["cargo"]):
+		out.append([Vector3(-gb, belt, rs0), Vector3(gb, belt, rs0), Vector3(gr, roof, rs1),
+			Vector3(-gr, roof, rs1)])
+	for sx in [-1.0, 1.0]:
+		out.append([Vector3(sx * gb, belt, ws0 + 0.06), Vector3(sx * gb, belt, bz), Vector3(sx * gr, roof, bz),
+			Vector3(sx * gr, roof, ws1 + 0.06)])
+		out.append([Vector3(sx * gb, belt, bz), Vector3(sx * gb, belt, rs0 - 0.04),
+			Vector3(sx * gr, roof, rs1 - 0.04), Vector3(sx * gr, roof, bz)])
+	return out
+
+## A lorry's: its screen and the cab's two side windows, over the dark of the
+## cab.
+static func lorry_glazing() -> Array:
+	var hw := 1.22
+	var front := -3.8
+	var w: float = hw - 0.12
+	var out: Array = [[Vector3(-w, 1.86, front - 0.03), Vector3(w, 1.86, front - 0.03), Vector3(w, 2.80, front + 0.13),
+		Vector3(-w, 2.80, front + 0.13)]]
+	for sx in [-1.0, 1.0]:
+		var x: float = sx * (hw + 0.025)
+		out.append([Vector3(x, 1.9, front + 0.375), Vector3(x, 1.9, front + 1.325), Vector3(x, 2.7, front + 1.325),
+			Vector3(x, 2.7, front + 0.375)])
+	return out
+
+## A bus's: four down each side on each deck, over the band of dark glass.
+static func bus_glazing(decks: int) -> Array:
+	var out: Array = []
+	for lvl in decks:
+		var yc: float = 1.75 + float(lvl) * 1.85
+		for sx in [-1.0, 1.0]:
+			var x: float = sx * 1.285
+			for k in 4:
+				var zc: float = -3.525 + float(k) * 2.35
+				out.append([Vector3(x, yc - 0.37, zc - 1.12), Vector3(x, yc - 0.37, zc + 1.12),
+					Vector3(x, yc + 0.37, zc + 1.12), Vector3(x, yc + 0.37, zc - 1.12)])
+	return out
+
+static var _glass: StandardMaterial3D = null
+
+## Glass with the inside of the car to be seen through it.
+static func glass_material() -> StandardMaterial3D:
+	if _glass == null:
+		_glass = MeshKit.mat(Color(0.16, 0.21, 0.24, 0.55), 0.04, 0.7)
+		_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_glass.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return _glass
+
+## Pane `q` as a mesh, kept by `key` (a style and which pane).
+static func pane_mesh(key: String, q: Array) -> ArrayMesh:
+	var k := "pane|" + key
+	if _cache.has(k):
+		return _cache[k]
+	var st := MeshKit.begin()
+	var a: Vector3 = q[0]
+	var n: Vector3 = ((q[1] as Vector3) - a).cross((q[3] as Vector3) - a).normalized()
+	MeshKit.quad_n(st, q[0], q[1], q[2], q[3], n)
+	var m: ArrayMesh = MeshKit.finish(st, glass_material())
+	_cache[k] = m
+	return m

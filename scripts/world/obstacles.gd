@@ -1287,6 +1287,8 @@ const NEAR_MAX := 64
 
 var _near: Array = []
 var _near_at := Vector3(1e12, 0, 1e12)
+## The pool of `_near`, for the bodies that land against it (`Ragdoll.unstick`).
+static var near_pool: Array = []
 
 ## The road bridges' decks, the same way: a box for each span between two
 ## stations -- the running surface and the girder under it, as `Scenery` draws
@@ -1340,6 +1342,7 @@ func _ready() -> void:
 		sb.process_mode = Node.PROCESS_MODE_DISABLED
 		add_child(sb)
 		_near.append(sb)
+	near_pool = _near
 
 ## Move the pool to wherever the viewer is. Cheap and idempotent.
 func follow(eye_in: Vector3) -> void:
@@ -1372,6 +1375,10 @@ func follow(eye_in: Vector3) -> void:
 		sb.position = Vector3(_ent[b2], _ent[b2 + 1], _ent[b2 + 2])
 		sb.rotation = Vector3(0.0, atan2(-_ent[b2 + 7], _ent[b2 + 6]), 0.0)
 		sb.process_mode = Node.PROCESS_MODE_INHERIT
+	# A box put down round a body already lying there -- a car, a hedge, a
+	# wall he fell against, given a body as the viewer came near -- threw him
+	# out of it in one step, into the air with nothing gone off.
+	Ragdoll.unstick(_near)
 
 ## Every span of every road bridge as a box: [centre, basis, length]. The deck
 ## is drawn station to station, each end panel lapping `Sim.roads.BRIDGE_LAP` past

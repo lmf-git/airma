@@ -927,11 +927,17 @@ func _tick_world(delta: float) -> void:
 		_cam_was_tank = false
 		if is_instance_valid(tank) and is_instance_valid(tank.cam):
 			tank.cam.current = true
-	# back to his own eyes once it has gone off and been watched going off
-	if _cam_was_walker and (not is_instance_valid(cam) or not cam.riding()):
+	# back to his own eyes once it has gone off and been watched going off --
+	# or at once if he is killed while he watches it. Only while he lived was
+	# the view ever handed back: killed riding a round, the chase camera kept
+	# the screen and went back to what it follows when it is not riding, the
+	# aeroplane parked on the field, and he found himself in a jet.
+	var killed: bool = on_foot and is_instance_valid(walker) and walker.dead
+	if _cam_was_walker and (not is_instance_valid(cam) or not cam.riding() or killed):
 		_cam_was_walker = false
-		if on_foot and is_instance_valid(walker) and is_instance_valid(walker.cam) \
-				and not walker.dead:
+		# (the ride is left to finish off screen: it puts the camera's
+		# planes back as it ends)
+		if on_foot and is_instance_valid(walker) and is_instance_valid(walker.cam):
 			walker.cam.current = true
 	# The ground follows the eye. Rebuilds are metered so crossing a ring
 	# boundary at five hundred knots does not stall the frame: a chunk is 289

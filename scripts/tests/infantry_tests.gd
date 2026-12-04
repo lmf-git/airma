@@ -76,11 +76,22 @@ func parse_arg(a: String) -> bool:
 	elif a == "--ragshot":
 		_rs_test = true
 		world.street_fight.skip_deploy = true
+	elif a == "--ragstress":
+		_rag_stress = true
+	elif a.begins_with("--ragpop"):
+		_rag_pop = true
+		Ragdoll.no_unstick = a == "--ragpop=base"
 	elif a == "--binotest":
 		_bino_test = true
 		world.street_fight.skip_deploy = true
 	elif a == "--deployhold":
 		_dh_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--ridedeath":
+		_ride_death = true
+		world.street_fight.skip_deploy = true
+	elif a == "--glasstest":
+		_glass_test = true
 		world.street_fight.skip_deploy = true
 	elif a == "--carstest":
 		_car_test = true
@@ -4707,6 +4718,330 @@ func _run_ragshot_test() -> void:
 	world.get_tree().quit()
 #endregion
 
+#region ragpop
+## --ragpop: bodies thrown into the air with nothing gone off. Men killed
+## with an arm inside a parked car's box, a man killed standing on a body,
+## and a body already lying where a car's box is put down as the player comes
+## near. None of them may go up. (`--ragpop=base` without the fix.)
+var _rag_pop := false
+
+func tick_rag_pop() -> void:
+	if not _rag_pop or not is_instance_valid(world.cqb):
+		return
+	_rag_pop = false
+	_run_rag_pop()
+
+func _rp_kill(man: Soldier, at: Vector3, fwd: Vector3) -> Ragdoll:
+	man.global_position = at
+	await world.get_tree().physics_frame
+	man.global_position = at
+	var n0: int = Ragdoll.live.size()
+	var chest: Vector3 = at + Vector3(0, 1.2, 0)
+	man.armour = 0.0
+	man.health = 30.0
+	man.bullet_hit(chest - fwd * 20.0, chest + fwd * 2.0)
+	man.take_hit(35.0, world.walker)
+	await world.get_tree().physics_frame
+	for j in range(n0, Ragdoll.live.size()):
+		if is_instance_valid(Ragdoll.live[j]):
+			return Ragdoll.live[j]
+	return null
+
+## How far up any limb of `rd` goes over `secs`, and its fastest climb.
+func _rp_watch(rd: Ragdoll, secs: float) -> Vector2:
+	var start := {}
+	for k in rd.bodies:
+		start[k] = (rd.bodies[k] as Node3D).global_position.y
+	var rise := 0.0
+	var climb := 0.0
+	for f in int(secs * Engine.physics_ticks_per_second):
+		await world.get_tree().physics_frame
+		if not is_instance_valid(rd):
+			break
+		for k in rd.bodies:
+			var b: RigidBody3D = rd.bodies[k]
+			if is_instance_valid(b):
+				rise = maxf(rise, b.global_position.y - float(start[k]))
+				climb = maxf(climb, b.linear_velocity.y)
+	return Vector2(rise, climb)
+
+func _run_rag_pop() -> void:
+	for k in 180:
+		await world.get_tree().physics_frame
+	CqbMatch.scripted = true
+	var men: Array = []
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd) and (sd as Soldier).is_alive():
+			men.append(sd)
+	var cars: Array = []
+	for ts in TownSet.live:
+		for pr in (ts as TownSet).props:
+			if String(pr[0]) == "car":
+				cars.append(pr)
+	print("[ragpop] %d men, %d cars%s" % [men.size(), cars.size(), " (without the fix)" if Ragdoll.no_unstick else ""])
+	var bad: Array = []
+	var worst := Vector2.ZERO
+	var mi := 0
+	# 1: killed against a car, his arm in its box, falling away from it and into it
+	for ci in mini(3, cars.size()):
+		var pr: Array = cars[ci]
+		var at: Vector3 = pr[1]
+		var side := Basis(Vector3.UP, float(pr[2])).x
+		world.obstacles.pin(at)
+		var foot := at + side * 0.95
+		foot.y = Sim.height_at(foot.x, foot.z)
+		var rd: Ragdoll = await _rp_kill(men[mi], foot, -side if ci % 2 else side)
+		mi += 1
+		if rd == null:
+			continue
+		var w: Vector2 = await _rp_watch(rd, 3.0)
+		print("[ragpop] against car %d: up %.2f m, climbing at most %.1f m/s" % [ci, w.x, w.y])
+		worst = Vector2(maxf(worst.x, w.x), maxf(worst.y, w.y))
+	# 2: killed standing on a body
+	var under: Ragdoll = await _rp_kill(men[mi], _rp_open(), Vector3.FORWARD)
+	mi += 1
+	for f in 180:
+		await world.get_tree().physics_frame
+	if under != null:
+		var core: Node3D = under.bodies.get("pelvis", under.bodies.get("torso"))
+		var p: Vector3 = core.global_position
+		var on: Ragdoll = await _rp_kill(men[mi], Vector3(p.x, Sim.height_at(p.x, p.z), p.z), Vector3.RIGHT)
+		mi += 1
+		if on != null:
+			var w2: Vector2 = await _rp_watch(on, 3.0)
+			var w3: Vector2 = await _rp_watch(under, 0.1)
+			print("[ragpop] on another body: up %.2f m, climbing at most %.1f m/s" % [w2.x, w2.y])
+			worst = Vector2(maxf(worst.x, w2.x), maxf(worst.y, maxf(w2.y, w3.y)))
+	# 3: a body lying where a car's box comes down as the viewer comes near
+	for ci in range(3, mini(6, cars.size())):
+		var pr2: Array = cars[ci]
+		var at2: Vector3 = pr2[1]
+		world.obstacles.pin(at2 + Vector3(3000, 0, 3000))
+		await world.get_tree().physics_frame
+		var foot2 := at2 + Basis(Vector3.UP, float(pr2[2])).x * 0.6
+		foot2.y = Sim.height_at(foot2.x, foot2.z)
+		var rd3: Ragdoll = await _rp_kill(men[mi], foot2, Vector3.FORWARD)
+		mi += 1
+		if rd3 == null:
+			continue
+		for f in 150:
+			await world.get_tree().physics_frame
+		world.obstacles.pin(at2)
+		var w4: Vector2 = await _rp_watch(rd3, 3.0)
+		print("[ragpop] car's box put down round a body: up %.2f m, climbing at most %.1f m/s" % [w4.x, w4.y])
+		worst = Vector2(maxf(worst.x, w4.x), maxf(worst.y, w4.y))
+	world.obstacles.unpin()
+	if worst.x > 0.6:
+		bad.append("a body went %.2f m up" % worst.x)
+	if worst.y > 4.0:
+		bad.append("a limb climbed at %.1f m/s" % worst.y)
+	print("[ragpop] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+## Open ground in town, nothing standing on it.
+func _rp_open() -> Vector3:
+	var c: Vector2 = world.cqb.centre
+	for i in 400:
+		var x: float = c.x + randf_range(-80, 80)
+		var z: float = c.y + randf_range(-80, 80)
+		var g: float = Sim.height_at(x, z)
+		if Obstacles.blocks(Vector3(x, g + 0.5, z), 2.5) < 0 and Obstacles.floor_under(x, z, g + 3.0) <= g + 0.05:
+			return Vector3(x, g, z)
+	return Vector3(c.x, Sim.height_at(c.x, c.y), c.y)
+#endregion
+
+#region ragstress
+## --ragstress: a dozen men killed every way a man is killed in the street --
+## light rounds and heavy, from every side, some on the storeys of buildings --
+## then shot again as they lie, in bursts, and blasts let off beside some.
+## No limb may whirl, none be flung, and none go into the floor or the ground.
+var _rag_stress := false
+
+func tick_rag_stress() -> void:
+	if not _rag_stress or not is_instance_valid(world.cqb):
+		return
+	_rag_stress = false
+	_run_rag_stress()
+
+## A storey's floor somewhere in town: where a floor is well over the ground.
+func _rs_storeys(n: int) -> Array:
+	var out: Array = []
+	var c: Vector2 = world.cqb.centre
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for i in 4000:
+		if out.size() >= n:
+			break
+		var x: float = c.x + rng.randf_range(-260, 260)
+		var z: float = c.y + rng.randf_range(-260, 260)
+		var g: float = Sim.height_at(x, z)
+		var fl: float = Obstacles.floor_under(x, z, g + 7.5)
+		if fl > g + 2.5 and fl < g + 7.5:
+			# and the floor goes on a metre and a half every way
+			var whole := true
+			for d in [Vector2(1.5, 0), Vector2(-1.5, 0), Vector2(0, 1.5), Vector2(0, -1.5)]:
+				if absf(Obstacles.floor_under(x + d.x, z + d.y, fl + 0.5) - fl) > 0.05:
+					whole = false
+			if whole:
+				out.append(Vector3(x, fl, z))
+	return out
+
+func _run_rag_stress() -> void:
+	var bad: Array = []
+	for k in 180:
+		await world.get_tree().physics_frame
+	CqbMatch.scripted = true
+	var men: Array = []
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd) and (sd as Soldier).is_alive():
+			men.append(sd)
+		if men.size() >= 12:
+			break
+	var up: Array = _rs_storeys(4)
+	print("[ragstress] %d men, %d of them put on a storey" % [men.size(), up.size()])
+	var amounts := [35.0, 60.0, 120.0, 240.0]
+	var n0: int = Ragdoll.live.size()
+	for i in men.size():
+		var man: Soldier = men[i]
+		if i < up.size():
+			man.global_position = up[i]
+			for f in 3:
+				await world.get_tree().physics_frame
+		var ang: float = TAU * float(i) / men.size()
+		var fwd := Vector3(sin(ang), 0.0, cos(ang))
+		var chest: Vector3 = man.global_position + Vector3(0, 1.2 if i % 3 else 0.5, 0)
+		man.armour = 0.0
+		man.health = 30.0
+		man.bullet_hit(chest - fwd * 20.0, chest + fwd * 2.0)
+		man.take_hit(float(amounts[i % amounts.size()]), world.walker)
+	await world.get_tree().physics_frame
+	var rags: Array = []
+	for j in range(n0, Ragdoll.live.size()):
+		var r: Ragdoll = Ragdoll.live[j]
+		if is_instance_valid(r):
+			rags.append(r)
+	print("[ragstress] %d bodies" % rags.size())
+	var spin := 0.0
+	var spin_where := ""
+	# after he is down: what shots and blasts into the body do
+	var spin_late := 0.0
+	# thrown by a blast: a fall again
+	var spin_blast := 0.0
+	var spin_log: Dictionary = {}
+	var fast := 0.0
+	var sunk := 0.0
+	var sunk_where := ""
+	var wins: Dictionary = {}
+	var frames: int = Engine.physics_ticks_per_second * 9
+	for f in frames:
+		# at three seconds a burst into each, at five a blast by every third
+		# at seven, real rounds: a rifle burst into each from wherever, and a
+		# shotgun's eight pellets at once into every other one
+		if f >= 420 and f < 450 and f % 3 == 0:
+			for ri in rags.size():
+				var r5: Ragdoll = rags[ri]
+				if is_instance_valid(r5):
+					var c5: RigidBody3D = _rs_core(r5)
+					if c5 != null:
+						var n_r: int = 8 if (ri % 2 == 0 and f == 420) else 1
+						for pi in n_r:
+							var src5: Vector3 = c5.global_position + Vector3(randf_range(-8, 8), randf_range(1.0, 5.0), randf_range(-8, 8))
+							var t5 := Tracer.new()
+							t5.small = true
+							t5.team = 0 if f % 6 == 0 else 1
+							t5.dmg = 35.0
+							t5.vel = (c5.global_position + Vector3(randf_range(-0.2, 0.2), 0, randf_range(-0.2, 0.2)) - src5).normalized() * 900.0
+							world.add_child(t5)
+							t5.global_position = src5
+		if f >= 180 and f < 210 and f % 2 == 0:
+			for r in rags:
+				if is_instance_valid(r):
+					var ks: Array = (r as Ragdoll).bodies.keys()
+					var k: String = String(ks[(f >> 1) % ks.size()])
+					var lb: RigidBody3D = r.bodies[k]
+					if is_instance_valid(lb):
+						r.struck(k, lb.global_position + Vector3(0.04, 0.06, 0.0), Vector3(randf_range(-1, 1), -0.3, randf_range(-1, 1)), 60.0)
+		if f == 300:
+			for ri in rags.size():
+				var r2: Ragdoll = rags[ri]
+				if ri % 3 == 0 and is_instance_valid(r2):
+					var c2: RigidBody3D = _rs_core(r2)
+					if c2 != null:
+						Ragdoll.blast(c2.global_position + Vector3(2.0, 0.3, 1.0), 8.0)
+		await world.get_tree().physics_frame
+		for ri in rags.size():
+			var r3: Ragdoll = rags[ri]
+			if not is_instance_valid(r3):
+				continue
+			for k3 in r3.bodies:
+				var o: RigidBody3D = r3.bodies[k3]
+				if not is_instance_valid(o):
+					continue
+				var key: String = "%d:%s" % [ri, k3]
+				var w3: Array = wins.get(key, [])
+				w3.append(o.angular_velocity.length())
+				if w3.size() > 10:
+					w3.pop_front()
+				wins[key] = w3
+				if w3.size() == 10:
+					var sum := 0.0
+					for v in w3:
+						sum += float(v)
+					if f >= 150 and (f < 300 or f >= 420):
+						spin_late = maxf(spin_late, sum / 10.0)
+					elif f >= 300 and f < 420:
+						spin_blast = maxf(spin_blast, sum / 10.0)
+					if sum / 10.0 > spin:
+						spin = sum / 10.0
+						spin_where = "body %d %s at %.2f s (amount %.0f%s)" % [ri, k3, float(f) / 60.0,
+							float(amounts[ri % amounts.size()]), ", storey" if ri < up.size() else ""]
+					if sum / 10.0 > 10.0:
+						var band: int = f >> 5
+						if not spin_log.has("%d:%d" % [ri, band]):
+							spin_log["%d:%d" % [ri, band]] = true
+							print("[ragstress]   whirl: %s" % spin_where if sum / 10.0 >= spin else "[ragstress]   whirl: body %d %s %.1f at %.2f s" % [ri, k3, sum / 10.0, float(f) / 60.0])
+				fast = maxf(fast, o.linear_velocity.length())
+				var q: Vector3 = o.global_position
+				var under: float = Ragdoll._under(q.x, q.z, q.y + 1.0)
+				# its middle under the floor by more than half a limb is in it
+				if under - q.y > sunk and f > 20:
+					sunk = under - q.y
+					sunk_where = "body %d %s%s, %.2f m under at %.1f s" % [ri, k3,
+						" (on a storey)" if ri < up.size() else "", sunk, float(f) / 60.0]
+	print("[ragstress] fastest limb %.2f m/s, held spin up to %.1f rad/s: %s" % [fast, spin, spin_where])
+	print("[ragstress] once down: shot into, held spin up to %.1f rad/s; thrown by a blast, %.1f" % [spin_late, spin_blast])
+	print("[ragstress] deepest any limb went into what is under it: %s" % (sunk_where if sunk > 0.0 else "never"))
+	var still := 0
+	for r4 in rags:
+		if not is_instance_valid(r4):
+			continue
+		var rest := true
+		for k4 in r4.bodies:
+			var o4: RigidBody3D = r4.bodies[k4]
+			if is_instance_valid(o4) and o4.linear_velocity.length() > 0.4:
+				rest = false
+		if rest:
+			still += 1
+	print("[ragstress] %d of %d at rest at the end" % [still, rags.size()])
+	if fast > 12.0:
+		bad.append("a limb was flung at %.1f m/s" % fast)
+	# Going down an arm slaps the ground and the hips roll over at ten or so;
+	# out of control was twenty-four to forty. Lying there, shot or thrown,
+	# less.
+	if spin > 14.0:
+		bad.append("a limb whirled at %.1f rad/s as he fell" % spin)
+	if spin_late > 10.0:
+		bad.append("a limb whirled at %.1f rad/s under shots" % spin_late)
+	if spin_blast > 14.0:
+		bad.append("a limb whirled at %.1f rad/s thrown by a blast" % spin_blast)
+	if sunk > 0.35:
+		bad.append("a body went into the floor: " + sunk_where)
+	if still < rags.size() - 1:
+		bad.append("only %d of %d bodies came to rest" % [still, rags.size()])
+	print("[ragstress] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
 #region binotest
 ## --binotest: B on foot puts the binoculars up and they stay up, and no key
 ## a man on foot uses does two things on foot.
@@ -4816,6 +5151,177 @@ func _run_deployhold_test() -> void:
 		bad.append("the deploy screen did not come back for a man still waiting")
 	world.deploy_ui.visible = false
 	print("[deployhold] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region ridedeath
+## --ridedeath: killed in a street fight while the view rides one of his own
+## rounds, the view comes back to him going down -- not to the chase camera,
+## sitting on whatever aeroplane is parked at the field.
+var _ride_death := false
+
+func tick_ride_death() -> void:
+	if not _ride_death or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_ride_death = false
+	_run_ride_death()
+
+func _run_ride_death() -> void:
+	for k in 180:
+		await world.get_tree().physics_frame
+	var w: Walker = world.walker
+	var t := Tracer.new()
+	t.small = true
+	t.team = 0
+	t.dmg = 35.0
+	t.vel = Vector3(0, 0.2, -1).normalized() * 300.0
+	t.life = 3.0
+	world.add_child(t)
+	t.global_position = w.global_position + Vector3(0, 30.0, 0)
+	world._ride(t)
+	for k in 10:
+		await world.get_tree().physics_frame
+	var riding: bool = world.get_viewport().get_camera_3d() == world.cam
+	w.take_hit(500.0, null)
+	var cams: Dictionary = {}
+	for k in 400:
+		await world.get_tree().physics_frame
+		var c: Camera3D = world.get_viewport().get_camera_3d()
+		var who: String = "his own" if c == w.cam else ("the chase camera" if c == world.cam else str(c))
+		cams[who] = true
+	var last: Camera3D = world.get_viewport().get_camera_3d()
+	var subj: Variant = world.cam.get("target")
+	print("[ridedeath] riding the round: %s; killed; cameras since: %s; at the end: %s (chase camera on %s)" % [
+		riding, ", ".join(cams.keys()), "his own" if last == w.cam else str(last), str(subj)])
+	var ok: bool = riding and last == w.cam
+	print("[ridedeath] RESULT: %s" % ("ok" if ok else "FAILED -- the view did not come back to him"))
+	world.get_tree().quit()
+#endregion
+
+#region glass
+## --glasstest: windows are shot out -- a car's screen and its side windows,
+## a lorry's, and the windows of the floors over the ground floor -- and no
+## window upstairs has a wall inside standing across it.
+var _glass_test := false
+
+func tick_glass_test() -> void:
+	if not _glass_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_glass_test = false
+	_run_glass_test()
+
+## Fire a round square through pane `p`, from outside it; did it break?
+func _gt_shoot(p: Array) -> bool:
+	var node: Node = p[0]
+	var c: Vector3 = p[1]
+	var n: Vector3 = _gt_out(p)
+	var src: Vector3 = c + n * 12.0
+	world.obstacles.pin(c)
+	var t := Tracer.new()
+	t.small = true
+	t.team = 1
+	t.dmg = 35.0
+	t.vel = (c - src).normalized() * 900.0
+	world.add_child(t)
+	t.global_position = src
+	for k in 30:
+		await world.get_tree().physics_frame
+	return not is_instance_valid(node) or (node as Node).is_queued_for_deletion()
+
+## Pane `p`'s normal, turned out of what it is in: away from the middle of
+## the vehicle, or of the building.
+func _gt_out(p: Array) -> Vector3:
+	var n: Vector3 = p[2]
+	var c: Vector3 = p[1]
+	var par: Node3D = (p[0] as Node).get_parent() as Node3D
+	var mid: Vector3 = par.global_position
+	var sh := par.get_parent() as BuildingShell
+	if sh != null:
+		mid = sh.frame.origin
+	var flat := Vector3(c.x - mid.x, 0.0, c.z - mid.z)
+	return n if n.dot(flat) >= 0.0 else -n
+
+func _run_glass_test() -> void:
+	var bad: Array = []
+	for k in 240:
+		await world.get_tree().physics_frame
+	CqbMatch.scripted = true
+	var cars: Array = []
+	var lorries: Array = []
+	var upstairs: Array = []
+	var ground := 0
+	for p in TownSet.panes:
+		if not is_instance_valid(p[0]):
+			continue
+		var par: Node = (p[0] as Node).get_parent()
+		if (p as Array).size() > 6:
+			# a car's has six or so; its first is the screen
+			var m: Mesh = (par as MeshInstance3D).mesh
+			if m != null and m.get_surface_count() > 1:
+				cars.append(p)
+			else:
+				lorries.append(p)
+		elif par.name == "Storey":
+			upstairs.append(p)
+		else:
+			ground += 1
+	print("[glass] panes: %d in cars, %d in lorries and buses, %d on the ground floors, %d upstairs" % [
+		cars.size(), lorries.size(), ground, upstairs.size()])
+	if cars.is_empty():
+		bad.append("no glass in any car")
+	if upstairs.is_empty():
+		bad.append("no glass upstairs")
+	# a wall inside across a window upstairs: anything solid along the inside
+	# of the wall, the width of the window, at its middle's height. From the
+	# places a man stands to look out (`windows`), which the old code had too.
+	var across := 0
+	var n_win := 0
+	for ts in TownSet.live:
+		for h in (ts as TownSet)._hollowed:
+			if h.size() <= 6 or not is_instance_valid(h[6]):
+				continue
+			var sh: BuildingShell = h[6]
+			for k in range(1, sh.windows.size()):
+				for sp in sh.windows[k]:
+					var out_l: Vector3 = sp[1]
+					var al_l := Vector3(-out_l.z, 0, out_l.x)
+					# the spot is three quarters of a metre in from the window
+					var q_l: Vector3 = (sp[0] as Vector3) + out_l * (0.75 - TownSet.WALL_T * 0.5 - 0.2) \
+						+ Vector3(0, (BuildingShell.SILL + BuildingShell.HEAD) * 0.5, 0)
+					var a: Vector3 = sh.frame * (q_l - al_l * 0.55)
+					var b: Vector3 = sh.frame * (q_l + al_l * 0.55)
+					n_win += 1
+					if Obstacles.segment(a, b) < 1.0:
+						across += 1
+						if across <= 8:
+							var hid: int = Obstacles.seg_id
+							var what := "?"
+							for st2 in sh.storeys:
+								for pt in (st2 as Dictionary)["parts"]:
+									if int(pt[2]) == hid:
+										what = "%s size %s mid %s" % [pt[4], pt[0], pt[1]]
+							var hc: Vector3 = Obstacles.centre_of(hid)
+							print("[glass]   floor %d window at %s out %s: %s; box %d at %s (%s from this one), half %s, %.1f high, block %d at %s" % [
+								k, sp[0], out_l, what, hid, hc, sh.frame.affine_inverse() * hc, Obstacles.half_of(hid),
+								Obstacles.height_of(hid), sh.block_id, sh.frame.origin])
+	print("[glass] windows upstairs with a wall inside across them: %d of %d" % [across, n_win])
+	if across > 0:
+		bad.append("%d windows upstairs with a wall across them" % across)
+	var tries: Array = []
+	for i in mini(3, cars.size()):
+		tries.append(["car pane %d" % i, cars[i * 7 % cars.size()]])
+	if not lorries.is_empty():
+		tries.append(["lorry or bus pane", lorries[0]])
+	for i in mini(3, upstairs.size()):
+		tries.append(["window upstairs %d" % i, upstairs[(i * 13) % upstairs.size()]])
+	for shot in tries:
+		var ok: bool = await _gt_shoot(shot[1])
+		print("[glass] %s, %.1f m up: %s" % [shot[0], (shot[1][1] as Vector3).y - Sim.height_at((shot[1][1] as Vector3).x,
+			(shot[1][1] as Vector3).z), "broke" if ok else "STILL THERE"])
+		if not ok:
+			bad.append("%s not broken" % shot[0])
+	world.obstacles.unpin()
+	print("[glass] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad.slice(0, 6))))
 	world.get_tree().quit()
 #endregion
 

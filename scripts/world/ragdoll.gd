@@ -212,7 +212,15 @@ func _gone(k: String) -> bool:
 func _new_limb(nm: String, mass: float) -> RigidBody3D:
 	var b := RigidBody3D.new()
 	b.name = nm
-	b.mass = mass
+	# No limb less than a sixth of the heaviest. A forearm of under two kilos
+	# hung by soft joints off a chest of twenty-six is more than the solver
+	# can hold: as he landed, or as a blast set him down, it was flung round
+	# the elbow at twenty turns a second.
+	b.mass = clampf(mass, 3.0, 18.0)
+	# and slow to turn about every axis, its own length too: a forearm ten
+	# centimetres thick has almost nothing to stop it spinning along itself,
+	# and that spin was the whirling arm
+	b.inertia = Vector3.ONE * maxf(0.06, b.mass * 0.02)
 	b.can_sleep = true
 	# Continuous collision only costs anything while a limb is moving
 	# fast, which is exactly when it is needed: crew thrown clear of a
@@ -264,7 +272,7 @@ func _build_posed(vel: Vector3) -> void:
 			n.visible = true
 			n.global_transform = pair[1]
 		b.linear_velocity = vel
-		b.angular_damp = 1.2
+		b.angular_damp = REST_DAMP
 		b.linear_damp = 0.15
 		bodies[k] = b
 		# the lowest corner of it, for the floor
@@ -324,9 +332,13 @@ func _push() -> void:
 	# -- a rifle round put the chest through the air at eleven metres a second.
 	for n in bodies:
 		var b: RigidBody3D = bodies[n]
-		b.linear_velocity += j * 0.5 / total
+		b.linear_velocity += j * 0.7 / total
+	# and a little more on the part hit, capped: half the push on a shin of
+	# three and a half kilos alone sent it off at nine metres a second with
+	# the rest of him still, and the joints snapped it back and forth
 	var hb: RigidBody3D = bodies[k]
-	hb.linear_velocity += j * 0.5 / hb.mass
+	hb.linear_velocity += (j * 0.5 / hb.mass).limit_length(1.8)
+	_settle(0.8, false)
 
 ## For a figure whose origin is at its feet. `spawn_from` wants the pelvis:
 ## handed the feet, the legs start a metre underground and the solver throws
@@ -344,7 +356,9 @@ func spawn_from(xf: Transform3D, velocity: Vector3) -> void:
 
 func _ready() -> void:
 	add_to_group("ragdolls")
-	set_physics_process(false)
+	# on while he falls, so his floor follows him; off of itself once he lies
+	# still (`_physics_process`)
+	set_physics_process(true)
 	var xf: Transform3D = get_meta("spawn_xf", Transform3D.IDENTITY)
 	var vel: Vector3 = get_meta("spawn_vel", Vector3.ZERO)
 	global_transform = Transform3D(Basis(), xf.origin)
@@ -352,8 +366,18 @@ func _ready() -> void:
 	_floor_next += 1
 	if not _posed.is_empty():
 		_build_posed(vel)
+		_unstick_all()
 		return
-	_ground_patch(xf.origin)
+	_build_boxes(xf, vel)
+	_unstick_all()
+
+## Laid out as boxes in his colours, standing as he stood: crew thrown from a
+## wreck, who have no figure to take the pose of.
+func _build_boxes(xf: Transform3D, vel: Vector3) -> void:
+	# never under the storey he fell on: given only where he stood, this
+	# found the ground, and a man killed upstairs went through the building
+	_ground_patch(xf.origin, xf.origin.y - 0.55)
+	var tumble := Vector3(randf_range(-1.5, 1.5), randf_range(-0.6, 0.6), randf_range(-1.5, 1.5))
 	for l in LIMBS:
 		if lost.has(l[0]):
 			continue
@@ -378,11 +402,14 @@ func _ready() -> void:
 			b.linear_velocity = vel + Vector3(randf_range(-0.3, 0.3), 0.0, randf_range(-0.3, 0.3))
 			b.angular_velocity = Vector3(randf_range(-0.8, 0.8), randf_range(-0.4, 0.4),
 				randf_range(-0.8, 0.8))
-			b.angular_damp = 1.2
+			b.angular_damp = REST_DAMP
 			b.linear_damp = 0.15
 		else:
-			b.linear_velocity = vel + Vector3(randf_range(-2, 2), randf_range(0, 3), randf_range(-2, 2))
-			b.angular_velocity = Vector3(randf_range(-6, 6), randf_range(-6, 6), randf_range(-6, 6))
+			# one tumble for all of him, not a spin of its own for every limb:
+			# seven limbs each turning six radians a second its own way tore
+			# at every joint from the first step
+			b.linear_velocity = vel + Vector3(randf_range(-0.8, 0.8), randf_range(0, 1.2), randf_range(-0.8, 0.8))
+			b.angular_velocity = tumble
 		bodies[l[0]] = b
 	for j in JOINTS:
 		if bodies.has(j[0]) and not bodies.has(j[1]):
@@ -408,6 +435,72 @@ func _ready() -> void:
 		joint.node_a = bodies[j[0]].get_path()
 		joint.node_b = bodies[j[1]].get_path()
 
+# ------------------------------------------------------------ never thrown out
+## Nothing that a limb starts inside pushes it out. The solver's answer to a
+## box inside another is to have it out in one step, at whatever speed that
+## takes -- which was a body flung into the air with nothing gone off near it:
+## a man killed crouched against a car, his arm in its box, or lying in a
+## hedge when the box for it was put down as the player came near
+## (`Obstacles.follow`), or killed standing on another body.
+## (A test's: `--ragpop=base`, to see it without.)
+static var no_unstick := false
+
+func _unstick_all() -> void:
+	if no_unstick:
+		return
+	_unstick_from(Obstacles.near_pool)
+	# the other dead, where his limbs start inside theirs
+	for x in live:
+		if x == self or not is_instance_valid(x):
+			continue
+		var o: Ragdoll = x
+		var oc: Node3D = o.bodies.get("pelvis", o.bodies.get("torso", null))
+		if oc == null or not is_instance_valid(oc) or oc.global_position.distance_to(global_position) > 3.0:
+			continue
+		for k in bodies:
+			var b: RigidBody3D = bodies[k]
+			for k2 in o.bodies:
+				var b2: RigidBody3D = o.bodies[k2]
+				if is_instance_valid(b) and is_instance_valid(b2) \
+						and _mid(b).distance_to(_mid(b2)) < 0.5:
+					b.add_collision_exception_with(b2)
+
+## Where the middle of limb `b`'s box is.
+static func _mid(b: RigidBody3D) -> Vector3:
+	var box: AABB = _box_of(b)
+	return b.global_transform * box.get_center()
+
+func _unstick_from(pool: Array) -> void:
+	for sb in pool:
+		if not is_instance_valid(sb):
+			continue
+		var st: StaticBody3D = sb
+		var cs := st.get_child(0) as CollisionShape3D if st.get_child_count() > 0 else null
+		if cs == null or not (cs.shape is BoxShape3D):
+			continue
+		var on: bool = st.process_mode != Node.PROCESS_MODE_DISABLED
+		var inv: Transform3D = (st.global_transform * Transform3D(Basis(), cs.position)).affine_inverse()
+		var h: Vector3 = (cs.shape as BoxShape3D).size * 0.5 + Vector3.ONE * 0.04
+		for k in bodies:
+			var b: RigidBody3D = bodies[k]
+			if not is_instance_valid(b):
+				continue
+			b.remove_collision_exception_with(st)
+			if not on:
+				continue
+			var l: Vector3 = inv * _mid(b)
+			if absf(l.x) < h.x and absf(l.y) < h.y and absf(l.z) < h.z:
+				b.add_collision_exception_with(st)
+
+## The pool of boxes has been moved (`Obstacles.follow`): every body is let
+## through any that came down round it, and stops against the rest.
+static func unstick(pool: Array) -> void:
+	if no_unstick:
+		return
+	for x in live:
+		if is_instance_valid(x) and (x as Node).is_inside_tree():
+			(x as Ragdoll)._unstick_from(pool)
+
 ## A limb: the shared unit cube at the limb's size, in the shared material for
 ## its colour. Each was a mesh and a material built for the one body.
 func _limb(size: Vector3, col: Color, nm: String) -> MeshInstance3D:
@@ -432,6 +525,7 @@ func _ground_patch(at: Vector3, under := INF) -> void:
 	cs.shape = box
 	sb.add_child(cs)
 	add_child(sb)
+	_patch = sb
 	# The floor he was standing on -- a storey, a roof, a heap -- and never
 	# above the lowest part of him. A crouching man's knee is below where his
 	# feet were sampled on a slope, and a floor that started above it pushed
@@ -543,30 +637,107 @@ func struck(k: String, at: Vector3, dir: Vector3, dmg: float) -> void:
 	# the turn a blow off the middle gives, small and capped
 	var arm: Vector3 = at - b.global_position
 	b.angular_velocity += (arm.cross(push) * dv * 1.5).limit_length(1.2)
-	_tame()
 	# and held in hand for a moment, while the joints take it up
-	_tame_t = TAME_FOR
-	if not is_physics_processing():
-		for n in bodies:
-			var o: RigidBody3D = bodies[n]
-			if is_instance_valid(o):
-				o.angular_damp = 5.0
-		set_physics_process(true)
+	_settle(TAME_FOR, true)
+
+## How hard a limp body's turning is soaked up: enough that an arm slaps
+## down on the ground and stops, rather than whipping round the shoulder.
+const REST_DAMP := 1.8
 
 ## How long after a round strikes him the body is held in hand.
 const TAME_FOR := 0.6
 var _tame_t := 0.0
 
-func _physics_process(delta: float) -> void:
-	_tame_t -= delta
-	_tame()
-	if _tame_t <= 0.0:
-		# let go: the ordinary limp body again
+## Held in hand for `t` seconds: no limb past the speed and spin `_tame`
+## allows, and with `damp`, its turning soaked up hard. And woken, so the
+## floor follows him while he moves (`_refloor`).
+func _settle(t: float, damp: bool) -> void:
+	_tame_t = maxf(_tame_t, t)
+	if damp:
+		_damped = true
 		for n in bodies:
 			var o: RigidBody3D = bodies[n]
 			if is_instance_valid(o):
-				o.angular_damp = 1.2
+				o.angular_damp = 5.0
+	_tame()
+	set_physics_process(true)
+
+var _damped := false
+var _patch: StaticBody3D = null
+var _quiet := 0
+
+func _physics_process(delta: float) -> void:
+	if _tame_t > 0.0:
+		_tame_t -= delta
+		_tame()
+		if _tame_t <= 0.0 and _damped:
+			# let go: the ordinary limp body again
+			_damped = false
+			for n in bodies:
+				var o: RigidBody3D = bodies[n]
+				if is_instance_valid(o):
+					o.angular_damp = REST_DAMP
+	var moving := false
+	for n in bodies:
+		var o: RigidBody3D = bodies[n]
+		if is_instance_valid(o) and not o.sleeping and o.linear_velocity.length_squared() > 0.01:
+			moving = true
+			break
+	if moving:
+		_quiet = 0
+		_refloor()
+	else:
+		_quiet += 1
+	# still for half a second and nothing holding him: nothing to do per step
+	if _quiet > 30 and _tame_t <= 0.0:
 		set_physics_process(false)
+
+## What he would lie on at `x`, `z`: the ground, the sea, or the floor of a
+## building under `y`.
+static func _under(x: float, z: float, y: float) -> float:
+	return maxf(maxf(Sim.height_at(x, z), Sim.sea_at(x, z)), Obstacles.floor_under(x, z, y))
+
+## His floor, kept under him as he goes. It was a slab put down where he
+## fell and left there, flat: thrown up a slope he sank into the hillside,
+## and off a ledge he lay in the air on the floor he had left. Now it is
+## under the middle of him wherever that goes, on the storey under him or the
+## ground, laid to the slope -- and raised only gently, never up through him.
+func _refloor() -> void:
+	if not is_instance_valid(_patch):
+		return
+	var core: RigidBody3D = bodies.get("pelvis", bodies.get("torso", null))
+	if core == null or not is_instance_valid(core):
+		return
+	var p: Vector3 = core.global_position
+	var lowest := INF
+	for n in bodies:
+		var o: RigidBody3D = bodies[n]
+		if is_instance_valid(o):
+			lowest = minf(lowest, o.global_position.y - 0.14)
+	var top: float = _under(p.x, p.z, p.y + 0.3)
+	var nrm := Vector3.UP
+	if top <= maxf(Sim.height_at(p.x, p.z), Sim.sea_at(p.x, p.z)) + 0.05:
+		# on the ground: its slope, from either side of him
+		var e := 0.8
+		var hx: float = Sim.height_at(p.x + e, p.z) - Sim.height_at(p.x - e, p.z)
+		var hz: float = Sim.height_at(p.x, p.z + e) - Sim.height_at(p.x, p.z - e)
+		nrm = Vector3(-hx / (2.0 * e), 1.0, -hz / (2.0 * e)).normalized()
+	# its top under him as it lies now, tilted or not
+	var now: float = (_patch.global_position + _patch.global_basis.y * 20.0).y
+	if top > now:
+		# up a slope, or onto a step: a little a step, and not above him
+		top = minf(minf(top, now + 0.05), maxf(lowest, now))
+	# Turned toward the slope a little a step. Turned at once, a floor
+	# tilted under a body a metre long came up through the limbs at its far
+	# end -- the head, the boots -- and they were thrown out of it.
+	var was: Vector3 = _patch.global_basis.y.normalized()
+	var turn: float = was.angle_to(nrm)
+	if turn > 0.02 and not no_unstick:
+		var ax: Vector3 = was.cross(nrm)
+		if ax.length() > 1e-5:
+			nrm = was.rotated(ax.normalized(), 0.02)
+	var b := Basis(Quaternion(Vector3.UP, nrm))
+	_patch.global_transform = Transform3D(b, Vector3(p.x, top, p.z) - nrm * 20.0)
 
 ## No limb faster than a body is ever really thrown, nor spinning faster
 ## than one tumbles: rounds land many to the second, and each added to the
@@ -585,6 +756,11 @@ static func blast(pos: Vector3, r: float) -> void:
 		if not is_instance_valid(x):
 			continue
 		var rd: Ragdoll = x
+		# One turn for the whole of him, about the line across the blast: each
+		# limb given a spin of its own at random was the body flung apart at
+		# the joints, and every blast after added another.
+		var spin := Vector3.ZERO
+		var thrown := false
 		for k in rd.bodies:
 			var b: RigidBody3D = rd.bodies[k]
 			if not is_instance_valid(b):
@@ -596,8 +772,19 @@ static func blast(pos: Vector3, r: float) -> void:
 			var f: float = 1.0 - d / r
 			away = away / maxf(d, 0.05)
 			b.sleeping = false
-			b.linear_velocity += (away * 9.0 + Vector3(0, 5.0, 0)) * f
-			b.angular_velocity += Vector3(randf_range(-6, 6), randf_range(-6, 6), randf_range(-6, 6)) * f
+			# up to the throw, not on top of the last one's
+			var v_add: Vector3 = (away * 9.0 + Vector3(0, 5.0, 0)) * f
+			var vl: float = v_add.length()
+			if vl > 0.01:
+				var along: float = b.linear_velocity.dot(v_add / vl)
+				b.linear_velocity += v_add / vl * clampf(vl * 1.2 - along, 0.0, vl)
+			if spin == Vector3.ZERO:
+				var flat := Vector3(away.x, 0.0, away.z)
+				spin = Vector3.UP.cross(flat.normalized() if flat.length() > 0.01 else Vector3.RIGHT) * 3.0 * f
+			b.angular_velocity = (b.angular_velocity + spin).limit_length(4.0)
+			thrown = true
+		if thrown:
+			rd._settle(1.0, false)
 
 func _bleed() -> void:
 	if (calm or not lost.is_empty()) and bodies.has("torso") \
@@ -616,3 +803,4 @@ func ground_dropped(drop: Callable) -> void:
 	for b in bodies.values():
 		if b is RigidBody3D:
 			(b as RigidBody3D).sleeping = false
+	set_physics_process(true)
