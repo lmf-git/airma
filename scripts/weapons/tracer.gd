@@ -374,6 +374,14 @@ func _fly(delta: float) -> void:
 					Effects.dust(get_tree().current_scene, end, 0.4 if light else 1.2)
 				queue_free()
 				return
+	# the dead in its way are thrown by it; a heavy round goes on through
+	if not harmless and not Ragdoll.live.is_empty():
+		var rh: Array = Ragdoll.ray(from, end)
+		if not rh.is_empty() and not _struck.has(rh[1]):
+			_struck.append(rh[1])
+			var rat: Vector3 = from.lerp(end, float(rh[0]))
+			(rh[1] as Ragdoll).struck(String(rh[2]), rat, end - from, dmg * 2.0)
+			Effects.blood(get_tree().current_scene, rat)
 	if wall_t < 1.0 and wall_t <= dirt_t:
 		ended_at = end
 		# just short of the face, so the burst is on this side of it
@@ -529,6 +537,15 @@ func _small_leg(from: Vector3, to_in: Vector3) -> int:
 		best_t = float(hh[0])
 		best_k = 1.0
 		best_rotor = -1
+	# The dead in the way: moved by it, and the round goes on through.
+	if not harmless and not Ragdoll.live.is_empty():
+		var rag_to: Vector3 = from.lerp(stop, clampf(best_t, 0.0, 1.0)) if best != null else stop
+		var rh: Array = Ragdoll.ray(from, rag_to)
+		if not rh.is_empty() and not _struck.has(rh[1]):
+			_struck.append(rh[1])
+			var rat: Vector3 = from.lerp(rag_to, float(rh[0]))
+			(rh[1] as Ragdoll).struck(String(rh[2]), rat, stop - from, dmg)
+			Effects.blood(world, rat)
 	if best != null:
 		var where := from.lerp(stop, clampf(best_t, 0.0, 1.0))
 		ended_at = where

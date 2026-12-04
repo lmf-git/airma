@@ -43,6 +43,57 @@ func parse_arg(a: String) -> bool:
 		_cr_test = true
 		_rig_shot = a.substr(13)
 		world.street_fight.skip_deploy = true
+	elif a == "--nointeriors":
+		TownSet.interiors_on = false
+	elif a == "--floorsbench":
+		_fl_test = true
+		_fl_bench_only = true
+		world.street_fight.skip_deploy = true
+	elif a == "--floorstest":
+		_fl_test = true
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--floorshot="):
+		_fl_test = true
+		_fl_shot = a.substr(12)
+		world.street_fight.skip_deploy = true
+	elif a == "--flinchtest":
+		_fh_test = true
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--flinchshot="):
+		_fh_test = true
+		_fl_shot = a.substr(13)
+		world.street_fight.skip_deploy = true
+	elif a == "--knifetest":
+		_kn_test = true
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--knifeshot="):
+		_kn_test = true
+		_fl_shot = a.substr(12)
+		world.street_fight.skip_deploy = true
+	elif a == "--gundeath":
+		_gd_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--ragshot":
+		_rs_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--binotest":
+		_bino_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--deployhold":
+		_dh_test = true
+		world.street_fight.skip_deploy = true
+	elif a == "--carstest":
+		_car_test = true
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--propshot="):
+		_car_test = true
+		_prop_all = true
+		_fl_shot = a.substr(11)
+		world.street_fight.skip_deploy = true
+	elif a.begins_with("--carshot="):
+		_car_test = true
+		_fl_shot = a.substr(10)
+		world.street_fight.skip_deploy = true
 	elif a == "--shelltest":
 		_st_test = true
 		world.street_fight.skip_deploy = true
@@ -106,6 +157,9 @@ func parse_arg(a: String) -> bool:
 		_cqb_fix = a.substr(9)
 	elif a == "--aimtest":
 		_aim_test = true
+	elif a.begins_with("--dotshot="):
+		_dot_shot = a.substr(10)
+		world.street_fight.skip_deploy = true
 	elif a == "--sighttest":
 		_sight_test = true
 	else:
@@ -1740,6 +1794,15 @@ func tick_facade_test() -> void:
 	_facade_test = false
 	_run_facade_test()
 
+## How many of a building's parts are standing.
+func _fc_standing(sh: BuildingShell) -> int:
+	var n := 0
+	for st in sh.storeys:
+		for part in (st as Dictionary)["parts"]:
+			if bool(part[3]):
+				n += 1
+	return n
+
 func _run_facade_test() -> void:
 	var bad: Array = []
 	var shell: BuildingShell = null
@@ -1774,18 +1837,25 @@ func _run_facade_test() -> void:
 	var from: Vector3 = at + out_n * 10.0
 	var into: Vector3 = fr * Vector3(0, face_y, 0)
 	var before: float = Obstacles.segment(from, into)
+	var standing0: int = _fc_standing(shell)
 	_rocket_at(at)
 	for k in Engine.physics_ticks_per_second:
 		await world.get_tree().physics_frame
 	var after: float = Obstacles.segment(from, into)
-	print("[facade] one rocket at the front, storey 3: storeys %d, a round in stops at %.2f of the way, was %.2f" % [
-		shell.storeys.size(), after, before])
-	if not shell.upper:
+	var standing1: int = _fc_standing(shell)
+	print("[facade] one rocket at the front, storey 3: storeys %d, a round in stops at %.2f of the way, was %.2f; %d parts of the building standing, was %d" % [
+		shell.storeys.size(), after, before, standing1, standing0])
+	# built ahead of any blast in a building with stairs, by the blast in one
+	# without
+	if not shell.upper and not shell.interior:
 		bad.append("the storeys over the ground floor were never built")
-	if after <= before + 0.05:
+	# a round in may go through a window either way: what went is the wall
+	if standing1 >= standing0 and after <= before + 0.05:
 		bad.append("no hole in the front where the rocket went in")
 	await _rig_photo(eye, at, "facade_hole")
-	# round the second storey until it comes down
+	# round the second storey until it comes down: every storey over it built
+	# first, as the first rocket into the top of a tower would build them
+	shell.ensure_upper()
 	var n0: int = shell.storeys.size()
 	var rockets := 0
 	var y2: float = TownSet.STOREY * 1.5
@@ -1871,6 +1941,11 @@ func _run_facade_test() -> void:
 		var under: float = maxf(Sim.height_at(q.x, q.z), Obstacles.floor_under(q.x, q.z, q.y + 0.3))
 		if q.y - under > 1.0:
 			floating += 1
+			if floating <= 4:
+				print("[facade]   in the air: %s in the frame, %.1f over the ground, floor under %.1f, %s" % [
+					str((fr.affine_inverse() * q).snapped(Vector3.ONE * 0.1)), q.y - Sim.height_at(q.x, q.z),
+					Obstacles.floor_under(q.x, q.z, q.y + 0.3) - fr.origin.y,
+					"rest y %.1f" % ((n as Effects.Debris).get("_floor_y") - fr.origin.y) if (n as Object).get("_floor_y") != null else ""])
 	print("[facade] %d pieces lying on the site, %d of them more than a metre over what is under them" % [lying, floating])
 	if floating > 0:
 		bad.append("debris left in the air")
@@ -2103,6 +2178,12 @@ func _run_crater_test() -> void:
 					break
 		else:
 			Effects.nuke(world, np, lethal)
+		# weapons let go by men standing over it as it went off, at their hands
+		for gx in range(-3, 4):
+			for gz in range(-3, 4):
+				var dp := np + Vector3(gx * 12.0, 0.0, gz * 12.0)
+				dp.y = Sim.height_at(dp.x, dp.z) + 1.2
+				Firearm.drop(world, "carbine", 30, dp)
 		var nms: float = (Time.get_ticks_usec() - tn) / 1000.0
 		var worst_f := 0
 		var lastn: int = Time.get_ticks_usec()
@@ -2181,9 +2262,34 @@ func _run_crater_test() -> void:
 			var pp: Vector3 = (n2 as Node3D).global_position
 			if Vector2(pp.x - np.x, pp.z - np.z).length() < reach_n and pp.y > Sim.height_at(pp.x, pp.z) + 0.3:
 				air_pools += 1
-		print("[crater]   left in the air over it: %d boxes, %d heaps, %d squashed blocks, %d pools" % [
-			air_boxes, air_heaps, air_flat, air_pools])
-		if air_boxes + air_heaps + air_flat + air_pools > 0:
+		var air_drops := 0
+		var drops_n := 0
+		for n3 in world.get_tree().get_nodes_in_group("pickups"):
+			if n3 is Firearm.Drop and (n3 as Node3D).global_position.distance_to(np) < 60.0:
+				drops_n += 1
+				var dq: Vector3 = (n3 as Node3D).global_position
+				if dq.y - Firearm.floor_for(dq) > 0.3:
+					air_drops += 1
+		# a solid heap in the bowl with no heap drawn on it: a wall you cannot see
+		var unseen := 0
+		var drawn_heaps: Array = world.get_tree().get_nodes_in_group("rubble")
+		for id2 in Obstacles._ids_in(Vector2(np.x - reach_n, np.z - reach_n), Vector2(np.x + reach_n, np.z + reach_n)):
+			if Obstacles._dead[id2] != 0 or not Obstacles.is_rubble(id2):
+				continue
+			var hc: Vector3 = Obstacles.centre_of(id2)
+			var seen := false
+			for hn in drawn_heaps:
+				if is_instance_valid(hn) and hn is Node3D and Vector2((hn as Node3D).global_position.x - hc.x,
+						(hn as Node3D).global_position.z - hc.z).length() < 4.0:
+					seen = true
+					break
+			if not seen and Craters.dip(hc.x, hc.z) < -Craters.GONE_WITH_IT:
+				unseen += 1
+		print("[crater]   left in the air over it: %d boxes, %d heaps, %d squashed blocks, %d pools, %d of %d dropped weapons; %d solid heaps with nothing drawn" % [
+			air_boxes, air_heaps, air_flat, air_pools, air_drops, drops_n, unseen])
+		if unseen > 0:
+			bad.append("invisible heaps in a nuke crater")
+		if air_boxes + air_heaps + air_flat + air_pools + air_drops > 0:
 			bad.append("things left floating over a nuke crater")
 			var cur: Craters = Craters.current
 			for ci in Craters.list.size():
@@ -2232,11 +2338,19 @@ func _st_shells(sh: BuildingShell, gun: Dictionary, lp: Vector3) -> Vector3:
 	world.add_child(s)
 	s.global_position = aim - s.vel.normalized() * 60.0
 	Sim.last_burst = Vector3.INF
+	# this round's burst, not the last of anybody's: shells go off all over
+	# the map, and one a hundred kilometres away in the next frames was read
+	# as this one's
+	var mine := Vector3.INF
 	while is_instance_valid(s):
 		await world.get_tree().physics_frame
+		if Sim.last_burst != Vector3.INF and Sim.last_burst.distance_to(aim) < 400.0:
+			mine = Sim.last_burst
+	if Sim.last_burst != Vector3.INF and Sim.last_burst.distance_to(aim) < 400.0:
+		mine = Sim.last_burst
 	for k in 10:
 		await world.get_tree().physics_frame
-	return Sim.last_burst
+	return mine
 
 func _st_roof(sh: BuildingShell) -> Array:
 	var n := 0
@@ -3848,6 +3962,33 @@ func tick_aim(delta: float) -> void:
 #endregion
 
 
+#region --dotshot
+## --dotshot=DIR: the carbine with a red dot, brought up to the eye, and a
+## picture through it (windowed).
+var _dot_shot := ""
+
+func tick_dot_shot() -> void:
+	if _dot_shot == "" or not is_instance_valid(world.walker) or not is_instance_valid(world.walker.body):
+		return
+	var dir := _dot_shot
+	_dot_shot = ""
+	_run_dot_shot(dir)
+
+func _run_dot_shot(dir: String) -> void:
+	for i in 90:
+		await world.get_tree().physics_frame
+	DirAccess.make_dir_recursive_absolute(dir)
+	var w: Walker = world.walker
+	w.apply_class({"primary": "carbine", "second": "smg", "sight": "dot"})
+	w.hold_ads = true
+	for i in 120:
+		await world.get_tree().physics_frame
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png(dir.path_join("dot_ads.png"))
+	print("[dotshot] saved")
+	world.get_tree().quit()
+#endregion
+
 #region --sighttest
 ## Every weapon brought up to the eye: how far its sight line is off the line
 ## the rounds are sent down. --preset=cqb:f16 --sighttest
@@ -4103,4 +4244,948 @@ func _run_hitbox_test() -> void:
 		lines, int(100.0 * old_hit / maxf(lines, 1.0)), int(100.0 * new_hit / maxf(lines, 1.0)), clear_hit, clear_lines])
 	print("[hitbox] RESULT: %s" % ("ok" if lines > 0 and new_hit >= lines * 0.9 and clear_hit == 0 else "FAILED"))
 	world.get_tree().quit()
+#endregion
+
+
+#region --floorstest
+## The floors above the street: every opened building with stairs has them
+## built; a man on foot walks up them to the top floor and down again; the
+## lift carries him up and he walks out of it; a soldier sent to a window on
+## an upper floor gets there by the stairs. --preset=cqb:foot --cqbtown=1
+## --floorstest (--floorshot=DIR, windowed: pictures of the streets and from
+## a window)
+var _fl_test := false
+var _fl_shot := ""
+var _fl_sh: BuildingShell = null
+var _fl_bench_only := false
+
+## What a man walking and a round flying cost against the town's obstacle
+## field: `Obstacles.blocks` at the feet of men in the streets and the
+## buildings, and `segment` along lines of sight at chest height.
+func _fl_bench() -> void:
+	var ts: TownSet = null
+	for t in TownSet.live:
+		ts = t
+	if ts == null:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	var pts: Array = []
+	for i in 3000:
+		var x: float = ts.centre.x + rng.randf_range(-110.0, 110.0)
+		var z: float = ts.centre.y + rng.randf_range(-110.0, 110.0)
+		var y: float = Sim.height_at(x, z) + (rng.randf_range(0.0, 14.0) if i % 3 == 0 else 0.1)
+		pts.append(Vector3(x, y, z))
+	var t0: int = Time.get_ticks_usec()
+	var hits := 0
+	for p in pts:
+		if Obstacles.blocks(p, 0.36) >= 0:
+			hits += 1
+	var t1: int = Time.get_ticks_usec()
+	var segs := 0
+	for i in 600:
+		var a: Vector3 = pts[i]
+		var dir := Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized()
+		var b: Vector3 = a + dir * rng.randf_range(20.0, 120.0)
+		if Obstacles.segment(a + Vector3(0, 1.4, 0), b + Vector3(0, 1.4, 0)) < 1.0:
+			segs += 1
+	var t2: int = Time.get_ticks_usec()
+	var biggest := 0
+	var total := 0
+	var cells := 0
+	for k in Obstacles._cells:
+		var n: int = (Obstacles._cells[k] as PackedInt32Array).size()
+		if absf(float(int(k / 16777216.0)) * Obstacles.CELL - ts.centre.x) < 140.0:
+			biggest = maxi(biggest, n)
+			total += n
+			cells += 1
+	print("[floors] bench: blocks %.2f us each (%d of 3000 blocked), segment %.1f us each (%d of 600 stopped); town cells %d, %.0f boxes a cell on average, %d at most" % [
+		float(t1 - t0) / 3000.0, hits, float(t2 - t1) / 600.0, segs, cells,
+		float(total) / maxf(1.0, float(cells)), biggest])
+
+#region flinch
+## --flinchtest (--flinchshot=DIR, windowed): a man hit by a round is thrown
+## by it the way it was going and comes back; a blast close by shoves him;
+## the player's view is knocked off by a hit and comes back to where it was.
+var _fh_test := false
+
+func tick_flinch_test() -> void:
+	if not _fh_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_fh_test = false
+	_run_flinch_test()
+
+func _run_flinch_test() -> void:
+	var bad: Array = []
+	for k in 180:
+		await world.get_tree().physics_frame
+	var man: Soldier = null
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd) and (sd as Soldier).is_alive() and is_instance_valid((sd as Soldier).body):
+			man = sd
+			break
+	if man == null:
+		print("[flinch] RESULT: SKIPPED -- no soldier")
+		world.get_tree().quit()
+		return
+	man.health = 10000.0
+	CqbMatch.scripted = true
+	# a round into his chest from in front of him
+	var fwd: Vector3 = -man.global_transform.basis.z
+	var chest: Vector3 = man.global_position + Vector3(0, 1.25, 0)
+	var from: Vector3 = chest + fwd * 30.0
+	var hit: Vector2 = man.bullet_hit(from, chest - fwd * 2.0)
+	var tor0: Basis = man.body.torso.transform.basis
+	var gun0: Vector3 = man.body.weapon_mount.position if is_instance_valid(man.body.weapon_mount) else Vector3.ZERO
+	if hit.x > 0.0:
+		man.take_hit(30.0, world.walker)
+	var peak := 0.0
+	var gun_peak := 0.0
+	var back_by := -1.0
+
+	for k in 90:
+		await world.get_tree().physics_frame
+		if not is_instance_valid(man):
+			break
+		var dev: float = man.body._fl.length()
+		peak = maxf(peak, dev)
+		if is_instance_valid(man.body.weapon_mount):
+			gun_peak = maxf(gun_peak, man.body.weapon_mount.position.distance_to(gun0))
+		if k == 6 and _fl_shot != "":
+			await _fl_photo("flinch_hit", man.global_position + man.global_transform.basis.x * 3.5
+				+ Vector3(0, 1.4, 0), man.global_position + Vector3(0, 1.0, 0))
+
+		if dev < 0.01 and peak > 0.05 and back_by < 0.0:
+			back_by = float(k) / float(Engine.physics_ticks_per_second)
+	print("[flinch] a round in the chest (hit %s): chest thrown %.2f rad at most, the weapon %.2f m, settled after %.2f s; the chest pitched %s" % [
+		str(hit), peak, gun_peak, back_by, "back" if man.body._fl_v.x >= -100.0 and tor0 != null else "?"])
+	if hit.x <= 0.0:
+		bad.append("the round missed him")
+	elif peak < 0.08:
+		bad.append("no flinch from a round in the chest")
+	elif back_by < 0.0:
+		bad.append("the flinch never settled")
+	# a blast four metres off
+	var p0: Vector3 = man.global_position
+	var at: Vector3 = p0 + man.global_transform.basis.x * 4.0 + Vector3(0, 0.3, 0)
+	Effects._blast_infantry(world, at, 5.0)
+	var moved := 0.0
+	var peak2 := 0.0
+	for k in 40:
+		await world.get_tree().physics_frame
+		if not is_instance_valid(man):
+			break
+		peak2 = maxf(peak2, man.body._fl.length())
+		moved = maxf(moved, Vector2(man.global_position.x - p0.x, man.global_position.z - p0.z).length())
+		if k == 5 and _fl_shot != "":
+			await _fl_photo("flinch_blast", man.global_position - man.global_transform.basis.z * 4.0
+				+ Vector3(0, 1.4, 0), man.global_position + Vector3(0, 1.0, 0))
+	print("[flinch] a blast 4 m off: thrown %.2f rad, shoved %.2f m" % [peak2, moved])
+	if peak2 < 0.08:
+		bad.append("no flinch from a blast beside him")
+	if moved < 0.2:
+		bad.append("a blast beside him did not move him")
+	# the player, hit from in front
+	var w: Walker = world.walker
+	w.health = 10000.0
+	var wc: Vector3 = w.global_position + Vector3(0, 1.25, 0)
+	var wf: Vector3 = -w.global_transform.basis.z
+	var wh: Vector2 = w.bullet_hit(wc + wf * 30.0, wc - wf * 2.0)
+	if wh.x > 0.0:
+		w.take_hit(30.0, man)
+	var jp := 0.0
+	var jb := -1.0
+	for k in 90:
+		await world.get_tree().physics_frame
+		jp = maxf(jp, w._jolt.length())
+		if jp > 0.01 and w._jolt.length() < 0.002 and jb < 0.0:
+			jb = float(k) / float(Engine.physics_ticks_per_second)
+	print("[flinch] the player hit (%s): view knocked %.3f rad, back after %.2f s" % [str(wh), jp, jb])
+	if wh.x > 0.0 and jp < 0.02:
+		bad.append("the player's view did not move when he was hit")
+	print("[flinch] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region knife
+## --knifetest (--knifeshot=DIR): the player's knife kills a man from behind and
+## wounds one from in front; a soldier with the player in reach uses his.
+var _kn_test := false
+
+func tick_knife_test() -> void:
+	if not _kn_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_kn_test = false
+	_run_knife_test()
+
+## Stand `man` in front of the player, `gap` metres off, facing away or not.
+func _kn_place(man: Soldier, gap: float, away: bool) -> void:
+	var w: Walker = world.walker
+	var fwd := Vector3(-sin(w.yaw), 0.0, -cos(w.yaw))
+	var p: Vector3 = w.global_position + fwd * gap
+	man.global_position = Vector3(p.x, w.global_position.y, p.z)
+	man.yaw = w.yaw if away else w.yaw + PI
+	man.health = 100.0
+	man.armour = 0.0
+	man.vel = Vector3.ZERO
+
+func _run_knife_test() -> void:
+	var bad: Array = []
+	for k in 180:
+		await world.get_tree().physics_frame
+	CqbMatch.scripted = true
+	var w: Walker = world.walker
+	w.health = 10000.0
+	var foes: Array = []
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd) and (sd as Soldier).is_alive() and (sd as Soldier).team != w.side:
+			foes.append(sd)
+	if foes.size() < 3:
+		print("[knife] RESULT: SKIPPED -- %d of the other side" % foes.size())
+		world.get_tree().quit()
+		return
+	# 1: from behind
+	var a: Soldier = foes[0]
+	_kn_place(a, 1.3, true)
+	a.set_process(false)
+	await world.get_tree().physics_frame
+	w._melee_t = 0.0
+	w.melee_landed = false
+	for k in 40:
+		await world.get_tree().physics_frame
+		if k == 12 and _fl_shot != "":
+			await _fl_photo("knife_back", w.global_position + Vector3(0, 1.6, 0)
+				+ Basis(Vector3.UP, w.yaw) * Vector3(2.6, 0.2, -0.8), w.global_position + Vector3(0, 1.1, 0)
+				+ Basis(Vector3.UP, w.yaw) * Vector3(0, 0, -0.8))
+	var a_dead: bool = not is_instance_valid(a) or not a.is_alive()
+	print("[knife] the player, from behind at 1.3 m: %s" % ("killed him" if a_dead else "he has %.0f left" % a.health))
+	if not a_dead:
+		bad.append("a stab in the back did not kill")
+	# 2: from in front
+	var b: Soldier = foes[1]
+	_kn_place(b, 1.3, false)
+	b.set_process(false)
+	await world.get_tree().physics_frame
+	w._melee_t = 0.0
+	w.melee_landed = false
+	var peak := 0.0
+	for k in 40:
+		await world.get_tree().physics_frame
+		if is_instance_valid(b):
+			peak = maxf(peak, b.body._fl.length())
+	var b_left: float = b.health if is_instance_valid(b) and b.is_alive() else 0.0
+	print("[knife] the player, from in front: %.0f of 100 left, thrown %.2f rad" % [b_left, peak])
+	if b_left > 60.0 and is_instance_valid(b) and b.is_alive():
+		bad.append("a stab from the front hardly hurt")
+	if is_instance_valid(b):
+		b.set_process(true)
+	# 3: a soldier with the player in reach
+	var c: Soldier = foes[2]
+	_kn_place(c, 1.2, false)
+	c.target = w
+	c.state = Soldier.FIGHT
+	var h0: float = w.health
+	var stabbed := false
+	for k in 120:
+		await world.get_tree().physics_frame
+		if not is_instance_valid(c):
+			break
+		if c._melee_t >= 0.0:
+			stabbed = true
+		if k == 20 and _fl_shot != "" and stabbed:
+			await _fl_photo("knife_ai", w.global_position + Vector3(0, 1.7, 0)
+				+ Basis(Vector3.UP, w.yaw) * Vector3(2.4, 0.2, -0.6), w.global_position + Vector3(0, 1.1, 0)
+				+ Basis(Vector3.UP, w.yaw) * Vector3(0, 0, -0.6))
+	print("[knife] a soldier with the player in reach: %s; the player lost %.0f" % [
+		"stabbed" if stabbed else "did not use his knife", h0 - w.health])
+	if not stabbed:
+		bad.append("a soldier in arm's reach did not use his knife")
+	elif h0 - w.health < 15.0:
+		# what reaches the player is scaled by his armour (`_through_armour`)
+		bad.append("the soldier's stab did not hurt the player")
+	print("[knife] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region gundeath
+## --gundeath: the man left standing in the street while the player is on a
+## gunship's guns is killed (and then, a second time, simply goes): either
+## way the player comes back on foot in the town, not in the aircraft parked
+## at the start of the match.
+var _gd_test := false
+
+func tick_gundeath_test() -> void:
+	if not _gd_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_gd_test = false
+	_run_gundeath_test()
+
+func _gd_check(tag: String, bad: Array) -> void:
+	var w: Walker = world.walker
+	# up and well, and the deploy screen up over him as after any death
+	var ok: bool = world.on_foot and is_instance_valid(w) and not w.dead \
+		and not is_instance_valid(world.crew.station_walker)
+	if is_instance_valid(w):
+		print("[gundeath]   dead %s visible %s processing %s deploy screen %s, the parked aircraft is %s" % [
+			w.dead, w.visible, w.is_processing(),
+			is_instance_valid(world.deploy_ui) and world.deploy_ui.visible,
+			"the player" if world.player == world.cqb_parked and not world.on_foot else "not in use"])
+	var near: float = -1.0
+	if is_instance_valid(w):
+		near = Vector2(w.global_position.x - world.cqb.centre.x, w.global_position.z - world.cqb.centre.y).length()
+	print("[gundeath] %s: on foot %s, man %s, %.0f m from the middle of town, gunship %s, view %s" % [
+		tag, world.on_foot, "alive" if ok else "NOT BACK", near,
+		"up" if is_instance_valid(world.called_gunship) else "gone",
+		"his" if is_instance_valid(w) and is_instance_valid(w.cam) and w.cam.current else "NOT his"])
+	if not ok or near > 400.0:
+		bad.append("%s: not back on foot in the town" % tag)
+
+func _gd_board() -> bool:
+	var c3 := Vector3(world.cqb.centre.x, 0.0, world.cqb.centre.y)
+	c3.y = Sim.height_at(c3.x, c3.z)
+	if not world.street_fight.cqb_gunship(c3, "ac130"):
+		return false
+	var t0 := Time.get_ticks_msec()
+	while not is_instance_valid(world.crew.station_walker) and Time.get_ticks_msec() - t0 < 90000:
+		await world.get_tree().physics_frame
+	return is_instance_valid(world.crew.station_walker)
+
+func _run_gundeath_test() -> void:
+	var bad: Array = []
+	for k in 180:
+		await world.get_tree().physics_frame
+	# 1: killed at the guns' foot
+	if not await _gd_board():
+		print("[gundeath] RESULT: SKIPPED -- never got on the guns")
+		world.get_tree().quit()
+		return
+	(world.crew.station_walker as Walker).take_hit(100000.0, null)
+	for k in Engine.physics_ticks_per_second * 6:
+		await world.get_tree().physics_frame
+	_gd_check("killed while on the guns", bad)
+	# 2: gone, without a death
+	for k in Engine.physics_ticks_per_second * 2:
+		await world.get_tree().physics_frame
+	if await _gd_board():
+		var sw: Node = world.crew.station_walker
+		sw.queue_free()
+		for k in Engine.physics_ticks_per_second * 3:
+			await world.get_tree().physics_frame
+		_gd_check("gone while on the guns", bad)
+	else:
+		bad.append("could not get on the guns a second time")
+	print("[gundeath] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region ragshot
+## --ragshot: a body already down is moved by a round through it and thrown
+## by a blast beside it.
+var _rs_test := false
+
+func tick_ragshot_test() -> void:
+	if not _rs_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_rs_test = false
+	_run_ragshot_test()
+
+func _rs_core(rd: Ragdoll) -> RigidBody3D:
+	return rd.bodies.get("torso", rd.bodies.get("pelvis", null))
+
+func _run_ragshot_test() -> void:
+	var bad: Array = []
+	for k in 180:
+		await world.get_tree().physics_frame
+	CqbMatch.scripted = true
+	var man: Soldier = null
+	for sd in world.cqb.soldiers:
+		if is_instance_valid(sd) and (sd as Soldier).is_alive():
+			man = sd
+			break
+	if man == null:
+		print("[ragshot] RESULT: SKIPPED -- no soldier")
+		world.get_tree().quit()
+		return
+	var n0: int = Ragdoll.live.size()
+	var other_side: int = 1 - man.team
+	# a round, so he falls whole
+	var chest: Vector3 = man.global_position + Vector3(0, 1.2, 0)
+	var fwd: Vector3 = -man.global_transform.basis.z
+	man.armour = 0.0
+	man.health = 50.0
+	man.bullet_hit(chest + fwd * 20.0, chest - fwd * 2.0)
+	man.take_hit(60.0, world.walker)
+	for k in Engine.physics_ticks_per_second * 3:
+		await world.get_tree().physics_frame
+	if Ragdoll.live.size() <= n0:
+		print("[ragshot] RESULT: SKIPPED -- no body left")
+		world.get_tree().quit()
+		return
+	var rd: Ragdoll = Ragdoll.live[Ragdoll.live.size() - 1]
+	var core: RigidBody3D = _rs_core(rd)
+	var p0: Vector3 = core.global_position
+	# a round through the middle of him, from up and to the side
+	var t := Tracer.new()
+	t.small = true
+	t.team = other_side
+	t.dmg = 35.0
+	var src: Vector3 = p0 + Vector3(-6.0, 4.0, 0.0)
+	t.vel = (p0 - src).normalized() * 900.0
+	world.add_child(t)
+	t.global_position = src
+	var peak := 0.0
+	for k in Engine.physics_ticks_per_second:
+		await world.get_tree().physics_frame
+		if is_instance_valid(core):
+			peak = maxf(peak, core.linear_velocity.length())
+	var moved: float = core.global_position.distance_to(p0) if is_instance_valid(core) else 0.0
+	print("[ragshot] a round through the body: chest up to %.2f m/s, moved %.2f m" % [peak, moved])
+	if peak < 0.3:
+		bad.append("a round through a body did not move it")
+	# a blast three metres off
+	for k in Engine.physics_ticks_per_second * 2:
+		await world.get_tree().physics_frame
+	var p1: Vector3 = core.global_position
+	Effects._blast_infantry(world, p1 + Vector3(3.0, 0.3, 0.0), 6.0)
+	var peak2 := 0.0
+	for k in Engine.physics_ticks_per_second:
+		await world.get_tree().physics_frame
+		if is_instance_valid(core):
+			peak2 = maxf(peak2, core.linear_velocity.length())
+	var moved2: float = core.global_position.distance_to(p1) if is_instance_valid(core) else 0.0
+	print("[ragshot] a blast 3 m off: chest up to %.2f m/s, thrown %.2f m" % [peak2, moved2])
+	if moved2 < 0.5:
+		bad.append("a blast beside a body did not throw it")
+	# a burst into him as he lies: fifteen rounds in half a second, on every
+	# limb, and he must neither whirl nor be flung, and must come to rest
+	for i in 150:
+		await world.get_tree().physics_frame
+	var rb: Ragdoll = null
+	for x in Ragdoll.live:
+		if is_instance_valid(x):
+			rb = x
+	var spin := 0.0
+	# spin held, not a step's knock against the ground: the fastest any limb
+	# turns on average over a sixth of a second
+	var spin_win: Dictionary = {}
+	var fast := 0.0
+	var still_at := -1.0
+	if rb != null:
+		var limbs: Array = rb.bodies.keys()
+		for f in 300:
+			if f < 30 and f % 2 == 0 :
+				var k: String = String(limbs[(f >> 1) % limbs.size()])
+				var lb: RigidBody3D = rb.bodies[k]
+				if is_instance_valid(lb):
+					rb.struck(k, lb.global_position + Vector3(0.03, 0.05, 0.0), Vector3(1, -0.2, 0.3), 35.0)
+			await world.get_tree().physics_frame
+			var top := 0.0
+			for k2 in rb.bodies:
+				var o: RigidBody3D = rb.bodies[k2]
+				if is_instance_valid(o):
+					var win: Array = spin_win.get(k2, [])
+					win.append(o.angular_velocity.length())
+					if win.size() > 10:
+						win.pop_front()
+					spin_win[k2] = win
+					if win.size() == 10:
+						var sum := 0.0
+						for v in win:
+							sum += float(v)
+						spin = maxf(spin, sum / 10.0)
+					fast = maxf(fast, o.linear_velocity.length())
+					top = maxf(top, o.linear_velocity.length())
+			if f > 30 and still_at < 0.0 and top < 0.4:
+				still_at = (f - 30) / 60.0
+	print("[ragshot] a burst of 15: fastest limb %.2f m/s, held spin up to %.1f rad/s, at rest %s" % [fast, spin,
+		"%.1f s after" % still_at if still_at >= 0.0 else "NEVER"])
+	if fast > 9.5 or spin > 10.0:
+		bad.append("a burst flung or spun the body")
+	if still_at < 0.0:
+		bad.append("the body did not come to rest after a burst")
+	print("[ragshot] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region binotest
+## --binotest: B on foot puts the binoculars up and they stay up, and no key
+## a man on foot uses does two things on foot.
+var _bino_test := false
+
+func tick_bino_test() -> void:
+	if not _bino_test or not is_instance_valid(world.walker) or not is_instance_valid(world.walker.body):
+		return
+	_bino_test = false
+	_run_bino_test()
+
+func _press(key: Key) -> void:
+	for down in [true, false]:
+		var e := InputEventKey.new()
+		e.keycode = key
+		e.physical_keycode = key
+		e.pressed = down
+		Input.parse_input_event(e)
+		await world.get_tree().physics_frame
+
+func _run_bino_test() -> void:
+	var bad: Array = []
+	for i in 90:
+		await world.get_tree().physics_frame
+	var w: Walker = world.walker
+	await _press(KEY_B)
+	for i in 40:
+		await world.get_tree().physics_frame
+	print("[bino] after B: binos %s, glass %.2f, knife %s" % [w.binos, w._bino, "swinging" if w._melee_t >= 0.0 else "still"])
+	if not w.binos or w._bino < 0.9:
+		bad.append("B did not put the binoculars up")
+	await _press(KEY_B)
+	for i in 40:
+		await world.get_tree().physics_frame
+	if w.binos:
+		bad.append("B again did not put them down")
+	# the knife on its own key, and the binoculars left alone by it
+	await _press(KEY_T)
+	for i in 3:
+		await world.get_tree().physics_frame
+	print("[bino] after T: knife %s, binos %s" % ["swinging" if w._melee_t >= 0.0 or w.melee_landed else "still", w.binos])
+	if w.binos:
+		bad.append("the knife key put the binoculars up")
+	# no two of the things done on foot on one key
+	var foot := [&"bay", &"melee", &"grenade", &"flashbang", &"pickup", &"prone", &"crouch",
+		&"reload", &"fire_mode", &"camera", &"interact"]
+	var seen := {}
+	for act in foot:
+		if not InputMap.has_action(act):
+			continue
+		for ev in InputMap.action_get_events(act):
+			if ev is InputEventKey:
+				var kc: int = (ev as InputEventKey).keycode
+				if kc == 0:
+					kc = (ev as InputEventKey).physical_keycode
+				if seen.has(kc):
+					bad.append("%s and %s are both on %s" % [seen[kc], act, OS.get_keycode_string(kc)])
+				seen[kc] = act
+	print("[bino] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region deployhold
+## --deployhold: pausing and resuming in the fight never puts the deploy
+## (loadout) screen up over a man who is already in it.
+var _dh_test := false
+
+func tick_deployhold_test() -> void:
+	if not _dh_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_dh_test = false
+	_run_deployhold_test()
+
+func _run_deployhold_test() -> void:
+	var bad: Array = []
+	for k in 120:
+		await world.get_tree().physics_frame
+	if not is_instance_valid(world.deploy_ui):
+		world.deploy_ui = DeployMenu.new()
+		world.menu.get_parent().add_child(world.deploy_ui)
+	world.deploy_ui.visible = false
+	var ctl = world.controls
+	# 1: left set from a deploy screen that was up at some earlier pause
+	ctl._deploy_held = true
+	ctl.deploy_yield(true)
+	ctl.deploy_yield(false)
+	print("[deployhold] in the fight, held left over: screen %s" % ("UP" if world.deploy_ui.visible else "shut"))
+	if world.deploy_ui.visible:
+		bad.append("the loadout screen came back up over a man in the fight")
+	# 2: up when paused, and the man went in before the resume
+	world.deploy_ui.visible = true
+	ctl.deploy_yield(true)
+	world.walker.shelter(false)
+	world.walker.set_physics_process(true)
+	ctl.deploy_yield(false)
+	print("[deployhold] gone in under the pause: screen %s" % ("UP" if world.deploy_ui.visible else "shut"))
+	if world.deploy_ui.visible:
+		bad.append("the loadout screen came back up after he had gone in")
+	# 3: still waiting to go in: it comes back
+	world.walker.shelter(true)
+	world.walker.set_physics_process(false)
+	world.deploy_ui.visible = true
+	ctl.deploy_yield(true)
+	ctl.deploy_yield(false)
+	print("[deployhold] still waiting: screen %s" % ("UP" if world.deploy_ui.visible else "shut"))
+	if not world.deploy_ui.visible:
+		bad.append("the deploy screen did not come back for a man still waiting")
+	world.deploy_ui.visible = false
+	print("[deployhold] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region cars
+## --carstest (--carshot=DIR, windowed, for pictures): the vehicles standing in
+## a town's streets are cars of the place, lorries and the army's own, each
+## with its solid boxes where it is drawn.
+var _car_test := false
+## --propshot: one picture of each kind of prop, not only the vehicles
+var _prop_all := false
+
+func tick_cars_test() -> void:
+	if not _car_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_car_test = false
+	_run_cars_test()
+
+func _run_cars_test() -> void:
+	var bad: Array = []
+	for k in 240:
+		await world.get_tree().physics_frame
+	var counts := {}
+	var seen := {}
+	for t in TownSet.live:
+		for pr in (t as TownSet).props:
+			var k: String = pr[0]
+			if not (k in ["car", "truck", "army", "bus"]):
+				continue
+			counts[k] = int(counts.get(k, 0)) + 1
+			var at: Vector3 = pr[1]
+			if not seen.has(k):
+				seen[k] = pr
+			# solid where it is drawn: a round across it at waist height stops
+			var across := Basis(Vector3.UP, float(pr[2])) * Vector3(1, 0, 0)
+			var f0: Vector3 = at + Vector3(0, 0.7, 0) - across * 4.0
+			var f1: Vector3 = at + Vector3(0, 0.7, 0) + across * 4.0
+			if Obstacles.segment(f0, f1) >= 1.0:
+				bad.append("a %s with nothing solid where it stands" % k)
+	print("[cars] %s; meshes built %d" % [str(counts), StreetCars._cache.size()])
+	for k in ["car", "truck", "army"]:
+		if int(counts.get(k, 0)) == 0:
+			bad.append("no %s in the streets" % k)
+	if _fl_shot != "":
+		var n := 0
+		var order: Array = []
+		var kinds_seen := {}
+		for t in TownSet.live:
+			for pr in (t as TownSet).props:
+				if _prop_all:
+					if not kinds_seen.has(String(pr[0])):
+						kinds_seen[String(pr[0])] = true
+						order.append(pr)
+					continue
+				if String(pr[0]) == "army":
+					order.push_front(pr)
+				elif String(pr[0]) in ["car", "truck"]:
+					order.append(pr)
+		for pr in order:
+			if n >= (20 if _prop_all else 12):
+				break
+			var at: Vector3 = pr[1]
+			var yaw: float = float(pr[2]) + 0.8
+			var eye: Vector3 = at + Basis(Vector3.UP, yaw) * Vector3(0, 0, 6.5 if pr[0] == "car" else 10.0) \
+				+ Vector3(0, 1.9, 0)
+			await _fl_photo("car%02d_%s" % [n, pr[0]], eye, at + Vector3(0, 0.8, 0))
+			n += 1
+	print("[cars] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad.slice(0, 6))))
+	world.get_tree().quit()
+#endregion
+
+func tick_floors_test() -> void:
+	if not _fl_test or not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_fl_test = false
+	_run_floors_test()
+
+## Walk the player along `pts` (world points; y matters on stairs), a key
+## held, facing each in turn. Returns whether he got to the last.
+func _fl_walk(pts: PackedVector3Array, limit: float) -> bool:
+	var w: Walker = world.walker
+	var i := 0
+	var t := 0.0
+	var stuck_t := 0.0
+	var last := w.global_position
+	while i < pts.size() and t < limit:
+		var q: Vector3 = pts[i]
+		var d := Vector2(q.x - w.global_position.x, q.z - w.global_position.z)
+		var dy_ok: bool = q.y < -1e8 or absf(q.y - w.global_position.y) < 1.4
+		if d.length() < (0.5 if i == pts.size() - 1 else 0.6) and dy_ok:
+			i += 1
+			continue
+		w.yaw = atan2(-d.x, -d.y)
+		Input.action_press(&"pitch_down", 0.6)
+		await world.get_tree().physics_frame
+		t += 1.0 / float(Engine.physics_ticks_per_second)
+		stuck_t += 1.0 / float(Engine.physics_ticks_per_second)
+		if stuck_t > 3.0:
+			if w.global_position.distance_to(last) < 0.3:
+				print("[floors]   stuck at %s heading for point %d of %d %s" % [
+					str(w.global_position), i, pts.size(), str(q)])
+				var ahead: Vector3 = w.global_position + Vector3(d.x, 0, d.y).normalized() * 0.3
+				_fl_blame(ahead)
+				if is_instance_valid(_fl_sh):
+					var inv: Transform3D = _fl_sh.frame.affine_inverse()
+					print("[floors]     in the building's frame: at %s, heading for %s; core %s" % [
+						str((inv * w.global_position).snapped(Vector3.ONE * 0.01)),
+						str((inv * Vector3(q.x, w.global_position.y, q.z)).snapped(Vector3.ONE * 0.01)),
+						str(_fl_sh.core)])
+				break
+			last = w.global_position
+			stuck_t = 0.0
+	Input.action_release(&"pitch_down")
+	for k in 10:
+		await world.get_tree().physics_frame
+	return i >= pts.size()
+
+func _run_floors_test() -> void:
+	var bad: Array = []
+	for k in 120:
+		await world.get_tree().physics_frame
+	# every town's buildings have been opened up over a few frames
+	var t_wait := Time.get_ticks_msec()
+	var shells: Array = []
+	while Time.get_ticks_msec() - t_wait < 20000:
+		shells.clear()
+		for t in TownSet.live:
+			shells.append_array((t as TownSet).interiors())
+		if not shells.is_empty() and Time.get_ticks_msec() - t_wait > 3000:
+			break
+		await world.get_tree().process_frame
+	var opened := 0
+	var lifts := 0
+	var us := 0
+	var worst := 0
+	for t in TownSet.live:
+		opened += int((t as TownSet).stats.get("interiors", 0))
+		lifts += int((t as TownSet).stats.get("lifts", 0))
+		us += int((t as TownSet).stats.get("interior_us", 0))
+		worst = maxi(worst, int((t as TownSet).stats.get("interior_worst_us", 0)))
+	print("[floors] %d buildings opened, %d with floors to go up to, %d lifts; building them %.1f ms in all, worst %.1f ms; %d boxes in the field" % [
+		opened, shells.size(), lifts, us / 1000.0, worst / 1000.0, int(Obstacles.stats.get("count", 0))])
+	var why := {}
+	for t in TownSet.live:
+		for h in (t as TownSet)._hollowed:
+			if (h as Array).size() < 7 or not is_instance_valid(h[6]):
+				continue
+			var hs: BuildingShell = h[6]
+			var key := "stairs" if hs.interior else ("no plan, %d floors over" % roundi(
+				(Obstacles.top_of(hs.block_id) - Obstacles.centre_of(hs.block_id).y) / TownSet.STOREY))
+			why[key] = int(why.get(key, 0)) + 1
+	print("[floors]   %s" % str(why))
+	_fl_bench()
+	if _fl_bench_only:
+		print("[floors] RESULT: bench only")
+		world.get_tree().quit()
+		return
+	if shells.is_empty():
+		print("[floors] RESULT: FAILED -- no building with stairs")
+		world.get_tree().quit()
+		return
+	if worst > 40000:
+		bad.append("one building's floors took %.0f ms to build" % (worst / 1000.0))
+	# the tallest, for the climb
+	shells.sort_custom(func(a: BuildingShell, b: BuildingShell) -> bool:
+		return a.storeys.size() > b.storeys.size())
+	var sh: BuildingShell = shells[0]
+	_fl_sh = sh
+	var top: int = sh.storeys.size() - 1
+	print("[floors] climbing a building of %d floors (%.0f x %.0f m)" % [top + 1, sh.half.x * 2.0, sh.half.y * 2.0])
+	var w: Walker = world.walker
+	var start: Vector3 = sh.flight_points(0)[0]
+	start.y = Sim.height_at(start.x, start.z) + 0.1
+	w.global_position = start
+	w.vel = Vector3.ZERO
+	for k in 20:
+		await world.get_tree().physics_frame
+	var direct := func(_a: Vector3, b: Vector3) -> PackedVector3Array:
+		return PackedVector3Array([Vector3(b.x, -1e9, b.z)])
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var spot: Array = []
+	for k in 20:
+		spot = sh.window_spot(rng)
+		if not spot.is_empty() and sh.level_at(spot[0]) == top:
+			break
+	var goal: Vector3 = (spot[0] as Vector3) if not spot.is_empty() else sh.flight_points(top - 1)[3]
+	var up: PackedVector3Array = sh.route(0, w.global_position, sh.level_at(goal), goal, direct)
+	var got_up: bool = await _fl_walk(up, 90.0)
+	var lvl: int = sh.level_at(w.global_position)
+	print("[floors] up the stairs: %s, on floor %d of %d, %.1f m up" % [
+		"there" if got_up else "NOT there", lvl, top, w.global_position.y - start.y])
+	if not got_up or lvl != sh.level_at(goal):
+		bad.append("the player did not get up the stairs (floor %d, wanted %d)" % [lvl, sh.level_at(goal)])
+	if _fl_shot != "" and got_up:
+		await _fl_photo("window", w.global_position + Vector3(0, 1.6, 0),
+			w.global_position + (sh.frame.basis * (spot[1] as Vector3) if not spot.is_empty() else Vector3.FORWARD) * 30.0)
+	# and back down
+	var down_to: Vector3 = sh.flight_points(0)[0]
+	var down: PackedVector3Array = sh.route(sh.level_at(w.global_position), w.global_position, 0, down_to, direct)
+	var got_down: bool = await _fl_walk(down, 90.0)
+	print("[floors] down again: %s, floor %d, %.1f m off the street" % [
+		"there" if got_down else "NOT there", sh.level_at(w.global_position),
+		w.global_position.y - Sim.height_at(w.global_position.x, w.global_position.z)])
+	if not got_down or sh.level_at(w.global_position) != 0:
+		bad.append("the player did not get back down the stairs")
+	# the lift
+	var lf: Lift = null
+	for s2 in shells:
+		if is_instance_valid((s2 as BuildingShell).lift):
+			lf = (s2 as BuildingShell).lift
+			break
+	if lf == null:
+		print("[floors] no lift in this town")
+	else:
+		var lsh: BuildingShell = lf.shell
+		var in_car: Vector3 = lf._centre(lf.at_y)
+		w.global_position = in_car + Vector3(0, 0.05, 0)
+		w.vel = Vector3.ZERO
+		for k in 20:
+			await world.get_tree().physics_frame
+		var rides: bool = lf.carries(w.global_position)
+		var top_k: int = lf.tops.size() - 1
+		lf.call_to(top_k)
+		var tt := 0.0
+		while (lf.moving() or lf.floor_i != top_k) and tt < 40.0:
+			await world.get_tree().physics_frame
+			tt += 1.0 / float(Engine.physics_ticks_per_second)
+		for k in 30:
+			await world.get_tree().physics_frame
+		var want_y: float = lsh.frame.origin.y + float(lf.tops[top_k])
+		print("[floors] the lift: in the car %s; up to floor %d in %.1f s, the man %.2f m off its floor" % [
+			"yes" if rides else "NO", top_k, tt, w.global_position.y - want_y])
+		if not rides or absf(w.global_position.y - want_y) > 0.3:
+			bad.append("the lift did not carry the man up (%.2f m off)" % (w.global_position.y - want_y))
+		# out of the doors
+		var mid: float = (float(lf.shaft["s0"]) + float(lf.shaft["s1"])) * 0.5
+		var out_pt: Vector3 = lsh.frame * lsh.core_point(mid, BuildingShell.SHAFT + 1.5,
+			float(lf.tops[top_k]), true)
+		var left_it: bool = await _fl_walk(PackedVector3Array([out_pt]), 8.0)
+		print("[floors] out of the lift: %s, floor %d" % ["yes" if left_it else "NO", lsh.level_at(w.global_position)])
+		if not left_it or lsh.level_at(w.global_position) != top_k:
+			bad.append("could not walk out of the lift at the top")
+		print("[floors]   lift broken %s, carries %s, moving %s, floor %d, doors %s" % [
+			str(lf._broken), str(lf.carries(w.global_position)), str(lf.moving()), lf.floor_i,
+			str(lf._doors[lf.floor_i])])
+		var near_l: Array = Lift.near(w.global_position + Vector3.ZERO)
+		print("[floors]   at the doors: prompt '%s'" % ("" if near_l.is_empty() else String(near_l[2])))
+	# a soldier sent to a window on an upper floor
+	var man: Soldier = null
+	for s3 in world.cqb.soldiers:
+		if s3 is Soldier and is_instance_valid(s3) and (s3 as Soldier).is_alive():
+			if man == null:
+				man = s3
+			else:
+				(s3 as Node).process_mode = Node.PROCESS_MODE_DISABLED
+				(s3 as Node3D).global_position += Vector3(0, -500, 0)
+	if man == null:
+		bad.append("no soldier to send upstairs")
+	else:
+		var tgt: BuildingShell = shells[mini(1, shells.size() - 1)]
+		var perch: Array = []
+		for k in 30:
+			perch = tgt.window_spot(rng)
+			if not perch.is_empty() and tgt.level_at(perch[0]) >= 2:
+				break
+		if perch.is_empty():
+			bad.append("no window to send him to")
+		else:
+			var p0: Vector3 = world.cqb.free_near(tgt.frame * Vector3(0, 0, tgt.half.y + 8.0))
+			if p0 == Vector3.INF:
+				p0 = world.cqb.free_near(tgt.frame.origin + Vector3(20, 0, 0))
+			man.global_position = Vector3(p0.x, Sim.height_at(p0.x, p0.z), p0.z)
+			CqbMatch.scripted = true
+			man.set_meta("post", perch[0])
+			man.new_orders()
+			var t2 := 0.0
+			var best := 99.0
+			var next_log := 0.0
+			while t2 < 120.0 and is_instance_valid(man) and man.is_alive():
+				await world.get_tree().physics_frame
+				t2 += 1.0 / float(Engine.physics_ticks_per_second)
+				# shot on the way, and gone in the frame
+				if not is_instance_valid(man):
+					break
+				if t2 >= next_log:
+					next_log += 10.0
+					if t2 > 15.0 and t2 < 25.0:
+						var inv2: Transform3D = tgt.frame.affine_inverse()
+						print("[floors]   his route, in the building's frame (half %s, core %s):" % [str(tgt.half), str(tgt.core)])
+						for pi in man._path.size():
+							var wpt: Vector2 = man._path[pi]
+							var py: float = man._path_y[pi] if pi < man._path_y.size() else -1e9
+							var lp3: Vector3 = inv2 * Vector3(wpt.x, py if py > -1e8 else tgt.frame.origin.y, wpt.y)
+							print("[floors]     %d %s%s" % [pi, str(lp3.snapped(Vector3.ONE * 0.01)), " <" if pi == man._path_i else ""])
+					if t2 > 25.0 and man._path_i < man._path.size():
+						var wp: Vector2 = man._path[man._path_i]
+						var to_wp := Vector3(wp.x - man.global_position.x, 0, wp.y - man.global_position.z)
+						print("[floors]   next point %s (y %.1f), %.1f m off" % [str(wp),
+							man._path_y[man._path_i] if man._path_i < man._path_y.size() else 0.0, to_wp.length()])
+						_fl_blame(man.global_position + to_wp.normalized() * 0.3)
+					print("[floors]   t=%.0f state %d at %s floor %d, goal %s up %s, path %d/%d (y %d)" % [
+						t2, man.state, str(man.global_position.snapped(Vector3.ONE * 0.1)),
+						tgt.level_at(man.global_position), str(man._goal.snapped(Vector3.ONE * 0.1)),
+						str(man._goal_up), man._path_i, man._path.size(), man._path_y.size()])
+				best = minf(best, man.global_position.distance_to(perch[0]))
+				if man.global_position.distance_to(perch[0]) < 1.5:
+					break
+			if not is_instance_valid(man):
+				print("[floors] the soldier sent upstairs died on the way")
+				bad.append("the soldier died on the way up")
+				man = null
+			var mk: int = tgt.level_at(man.global_position) if man != null else -1
+			var off_by: float = man.global_position.distance_to(perch[0]) if man != null else 99.0
+			print("[floors] a soldier sent to a window on floor %d: on floor %d after %.0f s, %.1f m from it (nearest %.1f)" % [
+				tgt.level_at(perch[0]), mk, t2, off_by, best])
+			if man != null and (mk != tgt.level_at(perch[0]) or off_by > 2.5):
+				bad.append("the soldier did not get up to the window")
+			CqbMatch.scripted = false
+	if _fl_shot != "":
+		var o: Vector3 = sh.frame.origin
+		var eye := o + sh.frame.basis * Vector3(0, 0, sh.half.y + 22.0)
+		eye.y = Sim.height_at(eye.x, eye.z) + 1.7
+		await _fl_photo("street", eye, o + Vector3(0, 8, 0))
+		var eye2 := o + Vector3(60, 45, 70)
+		await _fl_photo("above", eye2, o)
+	print("[floors] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+## What is in the way at `p`: the box, and what part of which building it is.
+func _fl_blame(p: Vector3) -> void:
+	var id: int = Obstacles.blocks(p, Walker.BODY_R)
+	if id < 0:
+		print("[floors]     nothing in the way at %s (floor under %.2f)" % [str(p),
+			Obstacles.floor_under(p.x, p.z, p.y)])
+		return
+	var what := "not a building's"
+	for t in TownSet.live:
+		for h in (t as TownSet)._hollowed:
+			if (h as Array).size() < 7 or not is_instance_valid(h[6]):
+				continue
+			var hs: BuildingShell = h[6]
+			if id == hs.block_id:
+				what = "the block (first floor slab)"
+			for k in hs.storeys.size():
+				for part in (hs.storeys[k] as Dictionary)["parts"]:
+					if int(part[2]) == id:
+						what = "storey %d %s, size %s mid %s (frame)" % [k, String(part[4]),
+							str(part[0]), str(part[1])]
+			if is_instance_valid(hs.lift):
+				for dd in hs.lift._doors:
+					if int(dd[0]) == id:
+						what = "a lift door, open %s" % str(dd[1])
+	var c: Vector3 = Obstacles.centre_of(id)
+	print("[floors]     in the way: box %d base %.2f top %.2f (feet %.2f), half %s: %s" % [
+		id, c.y, Obstacles.top_of(id), p.y, str(Obstacles.half_of(id)), what])
+
+func _fl_photo(nm: String, eye: Vector3, look: Vector3) -> void:
+	DirAccess.make_dir_recursive_absolute(_fl_shot)
+	var cam := Camera3D.new()
+	world.add_child(cam)
+	cam.near = 0.05
+	cam.far = 20000.0
+	cam.fov = 70.0
+	cam.global_transform = Transform3D(Basis.looking_at(look - eye, Vector3.UP), eye)
+	cam.make_current()
+	for i in 20:
+		await world.get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png("%s/floors_%s.png" % [_fl_shot, nm])
+	cam.queue_free()
+	if is_instance_valid(world.walker) and is_instance_valid(world.walker.cam):
+		world.walker.cam.make_current()
 #endregion

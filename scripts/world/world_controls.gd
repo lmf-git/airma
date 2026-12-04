@@ -301,13 +301,23 @@ func deploy_yield(to_menu: bool) -> void:
 		_deploy_held = false
 		return
 	if to_menu:
-		if world.deploy_ui.visible:
-			_deploy_held = true
+		# What it is now, every time: set once and never cleared, it was still
+		# set long after the man had gone in -- through a restart, or a
+		# session's deploy going ahead under the pause -- and every RESUME
+		# after that put the loadout screen back up over a man in the fight,
+		# to change his kit without being killed first.
+		_deploy_held = world.deploy_ui.visible
+		if _deploy_held:
 			world.deploy_ui.visible = false
 	elif _deploy_held:
 		_deploy_held = false
-		world.deploy_ui.visible = true
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		# and only to a man still waiting to go in
+		var waiting: bool = is_instance_valid(world.cqb) and world.on_foot \
+			and is_instance_valid(world.walker) and world.walker.sheltered \
+			and not world.walker.is_physics_processing()
+		if waiting:
+			world.deploy_ui.visible = true
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func shell_input(e: InputEvent) -> void:
 	# The chat line comes first and eats everything while it is open, so that

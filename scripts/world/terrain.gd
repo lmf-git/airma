@@ -185,6 +185,9 @@ uniform vec3 paint_col : source_color = vec3(0.86, 0.85, 0.80);
 // grass it replaced, so every town read as a stain on the map rather than as a
 // built-up place.
 uniform vec3 made_ground : source_color = vec3(0.56, 0.55, 0.53);
+// how far from the eye a town's paving, the stone in its roads and the rest
+// are drawn; past it the same tones, averaged, and nothing worked out
+uniform float town_lod = 160.0;
 
 // The climate field, baked once for the whole world: red is temperature noise,
 // green is moisture, both already mapped to 0..1. The biome rule is otherwise
@@ -532,17 +535,65 @@ void fragment() {
 		earth = mix(earth, C_SCORCH * (0.8 + 0.4 * clod), smoothstep(0.35, 0.9, COLOR.g));
 		base = mix(base, pow(earth, vec3(2.2)), COLOR.r);
 	}
-	base = mix(base, pow(made_ground, vec3(2.2)) * (1.0 + grit), town_amt * 0.78);
+	// What a town is made of, close to: paving slabs on the made ground, the
+	// stones in the asphalt, its patches, cracks and oil, the blocks of the
+	// kerb. It was one flat colour for each, and a street looked like a
+	// painted floor. Only near the eye (`town_lod`): past it the same tones
+	// averaged, so nothing changes as it fades and nothing far off is worked
+	// out at all; and each pattern goes as its lines get finer than a pixel
+	// (`mpp`), which is what kept the joints from crawling into moire.
+	vec3 made_c = pow(made_ground, vec3(2.2)) * (1.0 + grit);
+	vec3 tar_c = tarmac * (1.0 + grit * 0.5);
+	vec3 kerb_c = kerb_col * (1.0 + grit);
+	float wet = 0.0;
+	float mpp = length(fwidth(wpos.xz));
+	float lod = 1.0 - smoothstep(town_lod * 0.6, town_lod, cam_d);
+	if (lod > 0.0 && town_amt + road_amt + kerb_amt > 0.02) {
+		vec2 p = wpos.xz;
+		float sharp = 1.0 - smoothstep(0.008, 0.035, mpp);
+		float speck = 1.0 - smoothstep(0.004, 0.02, mpp);
+		// paving: 60 cm slabs, every other row half a slab along, each laid
+		// a shade apart, worn and stained where people walk
+		float row = floor(p.y / 0.6);
+		float sx = p.x / 0.6 + row * 0.5;
+		vec2 sf = vec2(fract(sx), fract(p.y / 0.6));
+		float jd = min(min(sf.x, 1.0 - sf.x), min(sf.y, 1.0 - sf.y)) * 0.6;
+		float joint = (1.0 - smoothstep(0.006, 0.014, jd)) * sharp;
+		float slab = h21(vec2(floor(sx), row));
+		float stain = smoothstep(0.55, 0.85, vnoise(p * 0.45)) * 0.22;
+		float pave = (0.975 + 0.16 * (slab - 0.5) * sharp + 0.08 * (vnoise(p * 9.0) - 0.5) * speck)
+			* (1.0 - stain) * (1.0 - 0.38 * joint);
+		made_c *= mix(1.0, pave, lod);
+		// asphalt: the stone in it, light and dark; patches cut out and laid
+		// again, darker and newer; cracks that wander; oil where cars stand
+		float stone = vnoise(p * 38.0) * 0.6 + vnoise(p * 91.0) * 0.4;
+		vec2 pc = floor(p / 3.5);
+		vec2 pf = abs(fract(p / 3.5) - 0.5) * 3.5;
+		float is_patch = step(0.86, h21(pc + 17.0))
+			* (1.0 - smoothstep(1.15, 1.25, max(pf.x, pf.y * (0.6 + h21(pc) * 0.8))));
+		float crack_n = abs(vnoise(p * 0.9) - 0.5) + abs(vnoise(p * 3.7 + 4.0) - 0.5) * 0.35;
+		float crack = (1.0 - smoothstep(0.006, 0.02, crack_n)) * sharp
+			* smoothstep(0.45, 0.6, vnoise(p * 0.13 + 9.0));
+		float oil = smoothstep(0.62, 0.82, vnoise(p * 0.55 + 3.0)) * smoothstep(0.4, 0.7, vnoise(p * 0.07));
+		float asph = (1.0 + 0.34 * (stone - 0.5) * speck)
+			* (1.0 - 0.22 * is_patch) * (1.0 - 0.5 * crack) * (1.0 - 0.35 * oil) * 1.045;
+		tar_c *= mix(1.0, asph, lod);
+		wet = oil * lod * road_amt;
+		// kerb: dressed stone, a metre a block, chipped
+		float kb = h21(floor(p * 1.0) + 5.0);
+		kerb_c *= mix(1.0, (0.9 + 0.18 * (kb - 0.5)) * (0.94 + 0.12 * (stone - 0.5) * speck), lod);
+	}
+	base = mix(base, made_c, town_amt * 0.78);
 	// (A `source_color` uniform is already linear: raised to 2.2 again, as
 	// the tarmac was, a road came out all but black, and the deck's road --
 	// the same colour, given once -- did not match the one it ran on from.)
-	base = mix(base, tarmac * (1.0 + grit * 0.5), road_amt * 0.94);
-	base = mix(base, kerb_col * (1.0 + grit), kerb_amt * 0.9);
+	base = mix(base, tar_c, road_amt * 0.94);
+	base = mix(base, kerb_c, kerb_amt * 0.9);
 	// worn: a little of the road through the paint
 	base = mix(base, paint_col, paint_amt * (0.75 + 0.25 * grain));
 	ALBEDO = base;
 	float earthy = crater_patch > 0.5 ? COLOR.r : 0.0;
-	ROUGHNESS = mix(0.95 - 0.12 * grain, 1.0, earthy);
+	ROUGHNESS = mix(0.95 - 0.12 * grain - 0.35 * wet, 1.0, earthy);
 	SPECULAR = mix(0.5, 0.15, earthy);
 	METALLIC = 0.0;
 }

@@ -165,6 +165,14 @@ func _cqb_gunship_done() -> void:
 		world.map.aircraft = world.player
 		if world.audio:
 			world.audio.aircraft = world.player
+	# Nobody to hand the street back to -- the man left at the guns' foot is
+	# gone -- and nothing else of his own to be in: back on foot at the start
+	# line, not in the aircraft parked when the match began.
+	if not world.on_foot and not is_instance_valid(world.tank) and is_instance_valid(world.cqb):
+		world.crew.spawn_walker(world.cqb.spawn_point(0, 0))
+		world.walker.yaw = 0.0
+		world.cqb.set_player(world.walker)
+		cqb_deploy(false)
 	if is_instance_valid(world.called_gunship):
 		var ears := world.called_gunship.get_node_or_null("GunnerEars") as AudioListener3D
 		if ears != null:

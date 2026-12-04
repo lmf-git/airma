@@ -91,6 +91,16 @@ func _ready() -> void:
 ## pilot leans in to look at something.
 var zoom := false
 
+## Toward `to` by `k` of the way. Straight `lerpf` with `delta * 4` went past
+## the target on a long frame (a quarter of a second is a weight over one),
+## and zooming in from wide on a hitch put the field of view below zero:
+## Godot refused it and the light culler then had no frustum to work with.
+func _ease_fov(to: float, k: float) -> void:
+	var f: float = lerpf(fov, to, clampf(k, 0.0, 1.0))
+	if not is_finite(f):
+		f = to
+	fov = clampf(f, 1.0, 170.0)
+
 func _zoom_mul() -> float:
 	return 0.32 if zoom else 1.0
 
@@ -271,8 +281,10 @@ func _process(delta: float) -> void:
 			# line.
 			_wcam_age = 0.0 if fresh else _wcam_age + delta
 			if rs < 0.05:
-				var behind := wp - wdir * 20.0 * rs + u * 2.5 * rs
-				want = behind.lerp(want, smoothstep(0.8, 2.0, _wcam_age))
+				# and kept there: eased out to the side after a second or two it
+				# showed the round in profile, but not where it was going. A
+				# look round is the mouse's (free look, below), not the camera's.
+				want = wp - wdir * 20.0 * rs + u * 2.5 * rs
 			# a bullet a metre and a half up rides at a few centimetres, so the
 			# floor that keeps a missile's boom out of the hillside is scaled
 			# to the ride rather than standing three metres over it
@@ -381,7 +393,7 @@ func _process(delta: float) -> void:
 			if aim.distance_to(global_position) < 0.5:
 				aim = global_position + look
 			look_at(aim, (turn * _wcam_up).normalized())
-			fov = lerpf(fov, (58.0) * _zoom_mul(), delta * 4.0)
+			_ease_fov((58.0) * _zoom_mul(), delta * 4.0)
 			if diag:
 				var d := global_position - wp
 				if _wcam_diag != Vector3.ZERO:
@@ -414,7 +426,7 @@ func _process(delta: float) -> void:
 			if look_back:
 				head = head * Basis(Vector3.UP, PI)
 			global_transform = Transform3D(head, seat)
-			fov = lerpf(fov, (78.0) * _zoom_mul(), delta * 4.0)
+			_ease_fov((78.0) * _zoom_mul(), delta * 4.0)
 		Mode.ORBIT:
 			size_scale()
 			var c := xf.origin
@@ -422,7 +434,7 @@ func _process(delta: float) -> void:
 				cos(orbit.x) * cos(orbit.y), sin(orbit.y), sin(orbit.x) * cos(orbit.y)) * orbit_dist
 			global_position = c + off
 			look_at(c, Vector3.UP)
-			fov = lerpf(fov, (60.0) * _zoom_mul(), delta * 4.0)
+			_ease_fov((60.0) * _zoom_mul(), delta * 4.0)
 		_:
 			var back := 1.0 if not look_back else -1.0
 			# The boom swings about a pivot on the aircraft itself, not about the
@@ -513,7 +525,7 @@ func _process(delta: float) -> void:
 			up = _up_smooth
 			look_at(_aim, up)
 			_roll_now = up
-			fov = lerpf(fov, (62.0 + clampf(speed * 0.055, 0.0, 22.0)) * _zoom_mul(), delta * 3.0)
+			_ease_fov((62.0 + clampf(speed * 0.055, 0.0, 22.0)) * _zoom_mul(), delta * 3.0)
 			if diag:
 				_diag_t += delta
 				if _roll_prev != Vector3.ZERO:

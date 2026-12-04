@@ -76,6 +76,8 @@ static var edit_base := 0
 const EDITS_KEEP := 4096
 
 static func _edited(id: int) -> void:
+	# whatever changed, its height may have: file it where it is now
+	_file_band(id)
 	var b: int = id * STRIDE
 	var reach: float = sqrt(_ent[b + 3] * _ent[b + 3] + _ent[b + 5] * _ent[b + 5])
 	edits.append(Rect2(_ent[b] - reach, _ent[b + 2] - reach, reach * 2.0, reach * 2.0))
@@ -107,6 +109,11 @@ static func clear() -> void:
 	_laid = PackedFloat32Array()
 	_dead = PackedByteArray()
 	_cells = {}
+	_ramp = PackedFloat32Array()
+	_ramp_laid = PackedFloat32Array()
+	_ramp_cells = {}
+	_bcells = {}
+	_bspan = PackedInt32Array()
 	stats = {"count": 0, "cells": 0}
 
 ## How far the chart's own axes turn between the chart the world was built on
@@ -142,6 +149,83 @@ static func _file(id: int) -> void:
 			var arr: PackedInt32Array = _cells.get(k, PackedInt32Array())
 			arr.append(id)
 			_cells[k] = arr
+
+# ------------------------------------------------------------ height bands
+## Every box is filed a second time, under each cell its footprint touches
+## *and* each band of height it stands through: what a man's feet and a
+## round's flight are tested against. A town with its buildings opened up has
+## four floors of walls, partitions, sills and floor tiles standing in the one
+## cell, eight hundred boxes, and a man on the street was tested against
+## every one of them on the fourth floor, every step, as was every round fired
+## past. Here he is tested against what is at his own height.
+const BAND := 2.0
+## More boxes than this in a cell and it is read by bands.
+const DENSE := 48
+## More bands than this and a box is filed once, as tall, in a band every
+## query looks in: a tower block, a mast.
+const BAND_MAX := 40
+const BAND_TALL := 4095
+static var _bcells := {}
+## Whether anything is filed as tall: if not, no query need look there.
+static var _tall_any := false
+## The bands each entry is filed under, as lo, hi: lo > hi for none yet.
+static var _bspan := PackedInt32Array()
+
+static func _bkey(ci: int, cj: int, band: int) -> int:
+	return _key(ci, cj) * 8192 + band + 4096
+
+static func _band_of(y: float) -> int:
+	return clampi(int(floor(y / BAND)), -4000, 4000)
+
+## File entry `id` under the bands it stands through now that it was not
+## filed under before. Moved somewhere else altogether, it is filed again
+## there: what it was filed under before stays, and is passed over by every
+## query's own test, as a box that is not there would be.
+static func _file_band(id: int) -> void:
+	var b: int = id * STRIDE
+	if b + 5 >= _ent.size():
+		return
+	var lo: int = _band_of(_ent[b + 1])
+	var hi: int = _band_of(_ent[b + 1] + _ent[b + 4])
+	while _bspan.size() < (id + 1) * 2:
+		_bspan.append(1)
+		_bspan.append(0)
+	var olo: int = _bspan[id * 2]
+	var ohi: int = _bspan[id * 2 + 1]
+	if olo == BAND_TALL:
+		return
+	var bands := PackedInt32Array()
+	if hi - lo > BAND_MAX:
+		bands.append(BAND_TALL)
+		_tall_any = true
+		_bspan[id * 2] = BAND_TALL
+		_bspan[id * 2 + 1] = BAND_TALL
+	else:
+		var had: bool = olo <= ohi
+		for k in range(lo, hi + 1):
+			if had and k >= olo and k <= ohi:
+				continue
+			bands.append(k)
+		if bands.is_empty():
+			return
+		if had and lo <= ohi + 1 and hi >= olo - 1:
+			_bspan[id * 2] = mini(lo, olo)
+			_bspan[id * 2 + 1] = maxi(hi, ohi)
+		else:
+			_bspan[id * 2] = lo
+			_bspan[id * 2 + 1] = hi
+	var hx: float = _ent[b + 3]
+	var hz: float = _ent[b + 5]
+	var reach: float = sqrt(hx * hx + hz * hz)
+	var ox: float = _ent[b]
+	var oz: float = _ent[b + 2]
+	for cj in range(int(floor((oz - reach) / CELL)), int(floor((oz + reach) / CELL)) + 1):
+		for ci in range(int(floor((ox - reach) / CELL)), int(floor((ox + reach) / CELL)) + 1):
+			for band in bands:
+				var k2 := _bkey(ci, cj, band)
+				var arr: PackedInt32Array = _bcells.get(k2, PackedInt32Array())
+				arr.append(id)
+				_bcells[k2] = arr
 
 ## The chart has moved: carry every entry into it.
 ##
@@ -183,9 +267,32 @@ static func recharted() -> void:
 		_ent[b + 6] = cos(yaw)
 		_ent[b + 7] = -sin(yaw)
 	_cells = {}
+	_bcells = {}
+	_bspan = PackedInt32Array()
 	for id2 in n:
 		_file(id2)
+		_file_band(id2)
 	stats["cells"] = _cells.size()
+	# and the stair flights, the same way
+	if _ramp_laid.size() == _ramp.size():
+		for r in range(0, _ramp.size(), RSTRIDE):
+			if _ramp[r + 9] == 0.0:
+				continue
+			var a2: Transform3D = Sim.boot_affine(Vector3(_ramp_laid[r], 0.0, _ramp_laid[r + 1]))
+			var w2: Vector3 = a2 * Vector3(_ramp_laid[r], _ramp_laid[r + 6], _ramp_laid[r + 1])
+			var dy2: float = w2.y - _ramp_laid[r + 6]
+			_ramp[r + 9] = _ramp_laid[r + 9]
+			var yaw2: float = atan2(-_ramp_laid[r + 3], _ramp_laid[r + 2]) \
+				+ atan2(-a2.basis.x.z, a2.basis.x.x)
+			_ramp[r] = w2.x
+			_ramp[r + 1] = w2.z
+			_ramp[r + 2] = cos(yaw2)
+			_ramp[r + 3] = -sin(yaw2)
+			_ramp[r + 6] = _ramp_laid[r + 6] + dy2
+			_ramp[r + 7] = _ramp_laid[r + 7] + dy2
+		_ramp_cells = {}
+		for r2 in range(0, _ramp.size(), RSTRIDE):
+			_file_ramp(int(r2 / float(RSTRIDE)))
 
 ## Room for a cell index either way of 2^23, which at 24 m is two hundred
 ## thousand kilometres: the fields are seventeen thousand out, and at the old
@@ -328,28 +435,44 @@ static func remove(id: int) -> void:
 static func blocks(p: Vector3, r: float) -> int:
 	if _dead.is_empty():
 		return -1
+	# what can stop him starts below his head and ends above his feet: the
+	# bands from one to the other, and the tall ones
+	# (the keys worked out here rather than by `_bkey`: a call costs more
+	# in this loop than the lookup does)
+	var blo: int = clampi(int(floor((p.y + 0.02) / BAND)), -4000, 4000)
+	var bhi: int = clampi(int(floor((p.y + 1.85) / BAND)), -4000, 4000)
+	var b_from: int = blo - (1 if _tall_any else 0)
 	for cj in range(int(floor((p.z - r) / CELL)), int(floor((p.z + r) / CELL)) + 1):
 		for ci in range(int(floor((p.x - r) / CELL)), int(floor((p.x + r) / CELL)) + 1):
-			var cell: Variant = _cells.get(_key(ci, cj))
-			if cell == null:
+			var whole: Variant = _cells.get(ci * 16777216 + cj)
+			if whole == null:
 				continue
-			for id in (cell as PackedInt32Array):
-				if _dead[id] != 0:
+			# a cell with little in it is read whole; a crowded one, a
+			# building's floors, by the bands at his height
+			var dense: bool = (whole as PackedInt32Array).size() > DENSE
+			var base_k: int = (ci * 16777216 + cj) * 8192 + 4096
+			for band in range(b_from if dense else 0, (bhi if dense else 0) + 1):
+				var cell: Variant = _bcells.get(base_k + (BAND_TALL if band < blo else band)) \
+					if dense else whole
+				if cell == null:
 					continue
-				var b: int = id * STRIDE
-				var dy: float = p.y - _ent[b + 1]
-				# under it by more than his own height is walking beneath it:
-				# a crane's jib, a scaffold deck
-				if dy < -1.85 or dy >= _ent[b + 4] - 0.02:
-					continue
-				var dx: float = p.x - _ent[b]
-				var dz: float = p.z - _ent[b + 2]
-				var c: float = _ent[b + 6]
-				var s: float = _ent[b + 7]
-				var lx: float = dx * c + dz * s
-				var lz: float = -dx * s + dz * c
-				if absf(lx) <= _ent[b + 3] + r and absf(lz) <= _ent[b + 5] + r:
-					return id
+				for id in (cell as PackedInt32Array):
+					if _dead[id] != 0:
+						continue
+					var b: int = id * STRIDE
+					var dy: float = p.y - _ent[b + 1]
+					# under it by more than his own height is walking beneath it:
+					# a crane's jib, a scaffold deck
+					if dy < -1.85 or dy >= _ent[b + 4] - 0.02:
+						continue
+					var dx: float = p.x - _ent[b]
+					var dz: float = p.z - _ent[b + 2]
+					var c: float = _ent[b + 6]
+					var s: float = _ent[b + 7]
+					var lx: float = dx * c + dz * s
+					var lz: float = -dx * s + dz * c
+					if absf(lx) <= _ent[b + 3] + r and absf(lz) <= _ent[b + 5] + r:
+						return id
 	return -1
 
 ## How far along a segment the first structure is, as a fraction of it, or 1.0
@@ -435,8 +558,23 @@ static func segment(from: Vector3, to_in: Vector3) -> float:
 	for _guard in 1100:
 		if t_in > best:
 			break
-		var cell: Variant = _cells.get(_key(ci, cj))
-		if cell != null:
+		# the heights the line passes through in this cell: only what is
+		# filed under them can be in its way here
+		var t_out: float = minf(minf(tmx, tmz), minf(best, 1.0))
+		var ya: float = from.y + d.y * t_in
+		var yb: float = from.y + d.y * t_out
+		var blo: int = clampi(int(floor(minf(ya, yb) / BAND)), -4000, 4000)
+		var bhi: int = clampi(int(floor(maxf(ya, yb) / BAND)), -4000, 4000)
+		var base_k: int = (ci * 16777216 + cj) * 8192 + 4096
+		var whole: Variant = _cells.get(ci * 16777216 + cj)
+		var dense: bool = whole != null and (whole as PackedInt32Array).size() > DENSE
+		var b_lo: int = (blo - (1 if _tall_any else 0)) if dense else 0
+		var b_hi: int = bhi if dense else (0 if whole != null else -1)
+		for band in range(b_lo, b_hi + 1):
+			var cell: Variant = _bcells.get(base_k + (BAND_TALL if band < blo else band)) \
+				if dense else whole
+			if cell == null:
+				continue
 			for id in (cell as PackedInt32Array):
 				# soft as well as live: a round stops on a car
 				if _dead[id] == GONE:
@@ -546,23 +684,47 @@ static func top_at(x: float, z: float) -> float:
 static func floor_under(x: float, z: float, y: float) -> float:
 	# a bridge deck is a floor too, for whoever is up at its level
 	var best: float = Sim.roads.bridge_floor(x, z, y)
-	var cell: Variant = _cells.get(_key(int(floor(x / CELL)), int(floor(z / CELL))))
-	if cell == null:
+	# and a flight of stairs, where it is within a step of his feet
+	if not _ramp_cells.is_empty():
+		best = maxf(best, ramp_floor(x, z, y))
+	# down through the bands from his feet: a box is filed under the band
+	# its top is in, so once something is found as high as a band's bottom
+	# nothing in the bands below can be higher
+	var ci: int = int(floor(x / CELL))
+	var cj: int = int(floor(z / CELL))
+	var top_band: int = clampi(int(floor((y + 0.55) / BAND)), -4000, 4000)
+	var base_k: int = (ci * 16777216 + cj) * 8192 + 4096
+	var whole: Variant = _cells.get(ci * 16777216 + cj)
+	if whole == null:
 		return best
-	for id in (cell as PackedInt32Array):
-		if _dead[id] != 0:
+	var dense: bool = (whole as PackedInt32Array).size() > DENSE
+	for step in (FLOOR_BANDS + 1) if dense else 1:
+		if dense and step == 0 and not _tall_any:
 			continue
-		var b: int = id * STRIDE
-		var top: float = _ent[b + 1] + _ent[b + 4]
-		if top > y + 0.55 or top <= best:
+		var band: int = BAND_TALL if step == 0 else top_band - (step - 1)
+		if dense and step > 0 and best >= float(band + 1) * BAND:
+			break
+		var cell: Variant = _bcells.get(base_k + band) if dense else whole
+		if cell == null:
 			continue
-		var dx: float = x - _ent[b]
-		var dz: float = z - _ent[b + 2]
-		var c: float = _ent[b + 6]
-		var s: float = _ent[b + 7]
-		if absf(dx * c + dz * s) <= _ent[b + 3] and absf(-dx * s + dz * c) <= _ent[b + 5]:
-			best = top
+		for id in (cell as PackedInt32Array):
+			if _dead[id] != 0:
+				continue
+			var b: int = id * STRIDE
+			var top: float = _ent[b + 1] + _ent[b + 4]
+			if top > y + 0.55 or top <= best:
+				continue
+			var dx: float = x - _ent[b]
+			var dz: float = z - _ent[b + 2]
+			var c: float = _ent[b + 6]
+			var s: float = _ent[b + 7]
+			if absf(dx * c + dz * s) <= _ent[b + 3] and absf(-dx * s + dz * c) <= _ent[b + 5]:
+				best = top
 	return best
+
+## How far down `floor_under` looks for a floor, in bands: sixty metres. A man
+## further than that over the last roof under him comes down on the ground.
+const FLOOR_BANDS := 30
 
 ## The highest top, here, of anything that starts below `below`: what a body
 ## going over at that height has to clear. `floor_under` takes anything whose
@@ -722,6 +884,115 @@ static func normal_at(id: int, p: Vector3) -> Vector3:
 	return Vector3(-s * sz, 0.0, c * sz)
 
 ## Make a structure `h` tall, its foot where it is.
+## Make box `id` a different box inside its old footprint: standing on
+## `origin` (the middle of its foot), `half_x` by `half_z` across, `height`
+## tall, turned as it was. Only ever smaller across -- it is filed in the
+## cells its old footprint touched, which still cover it.
+static func reshape(id: int, origin: Vector3, half_x: float, height: float, half_z: float) -> void:
+	var b := id * STRIDE
+	_ent[b] = origin.x
+	_ent[b + 1] = origin.y
+	_ent[b + 2] = origin.z
+	_ent[b + 3] = half_x
+	_ent[b + 4] = height
+	_ent[b + 5] = half_z
+	_edited(id)
+	if b + 5 < _laid.size():
+		var l: Vector3 = Sim.world_to_boot(origin)
+		_laid[b] = l.x
+		_laid[b + 1] = l.y
+		_laid[b + 2] = l.z
+		_laid[b + 3] = half_x
+		_laid[b + 4] = height
+		_laid[b + 5] = half_z
+
+# ------------------------------------------------------------------- stairs
+## Sloping floors: a flight of stairs is walked up, not climbed, and a box
+## in the field is a wall to anything whose feet are below its top -- a
+## stair built of boxes stopped everyone at the first step. A ramp is a
+## floor (`floor_under`) and nothing else: it stops no one and no round.
+## Each: x, z, cos, -sin, half across, half along, height at the near end
+## (-along), height at the far end, spare, live.
+const RSTRIDE := 10
+static var _ramp := PackedFloat32Array()
+static var _ramp_laid := PackedFloat32Array()
+static var _ramp_cells := {}
+
+## A flight from `y0` at the near end to `y1` at the far, `half_l` either way
+## of `mid` along the yaw's z, `half_w` across. Returns its id.
+static func add_ramp(mid: Vector3, yaw: float, half_w: float, half_l: float,
+		y0: float, y1: float) -> int:
+	var id: int = int(_ramp.size() / float(RSTRIDE))
+	_ramp.append_array(PackedFloat32Array([mid.x, mid.z, cos(yaw), -sin(yaw), half_w, half_l,
+		y0, y1, 0.0, 1.0]))
+	var l: Vector3 = Sim.world_to_boot(mid)
+	var dy: float = l.y - mid.y
+	var ly: float = yaw - _turn_at(l) if Sim.off_boot_chart() else yaw
+	_ramp_laid.append_array(PackedFloat32Array([l.x, l.z, cos(ly), -sin(ly), half_w, half_l,
+		y0 + dy, y1 + dy, 0.0, 1.0]))
+	_file_ramp(id)
+	return id
+
+static func _file_ramp(id: int) -> void:
+	var r: int = id * RSTRIDE
+	var reach: float = Vector2(_ramp[r + 4], _ramp[r + 5]).length()
+	for cj in range(int(floor((_ramp[r + 1] - reach) / CELL)), int(floor((_ramp[r + 1] + reach) / CELL)) + 1):
+		for ci in range(int(floor((_ramp[r] - reach) / CELL)), int(floor((_ramp[r] + reach) / CELL)) + 1):
+			var k := _key(ci, cj)
+			var cell: PackedInt32Array = _ramp_cells.get(k, PackedInt32Array())
+			cell.append(id)
+			_ramp_cells[k] = cell
+
+static func remove_ramp(id: int) -> void:
+	if id >= 0 and id * RSTRIDE < _ramp.size():
+		_ramp[id * RSTRIDE + 9] = 0.0
+		if id * RSTRIDE < _ramp_laid.size():
+			_ramp_laid[id * RSTRIDE + 9] = 0.0
+
+static func move_ramp_y(id: int, dy: float) -> void:
+	if id >= 0 and id * RSTRIDE < _ramp.size():
+		_ramp[id * RSTRIDE + 6] += dy
+		_ramp[id * RSTRIDE + 7] += dy
+		if id * RSTRIDE < _ramp_laid.size():
+			_ramp_laid[id * RSTRIDE + 6] += dy
+			_ramp_laid[id * RSTRIDE + 7] += dy
+
+## Put a flight's two ends at `y0` and `y1` (the world): a lift's car floor.
+static func set_ramp_y(id: int, y0: float, y1: float) -> void:
+	if id < 0 or id * RSTRIDE >= _ramp.size():
+		return
+	var r: int = id * RSTRIDE
+	var dy0: float = y0 - _ramp[r + 6]
+	_ramp[r + 6] = y0
+	_ramp[r + 7] = y1
+	if r < _ramp_laid.size():
+		_ramp_laid[r + 6] += dy0
+		_ramp_laid[r + 7] = _ramp_laid[r + 6] + (y1 - y0)
+
+## The highest flight under (x, z) within a step of feet at `y`, or -INF.
+static func ramp_floor(x: float, z: float, y: float) -> float:
+	var cell: Variant = _ramp_cells.get(_key(int(floor(x / CELL)), int(floor(z / CELL))))
+	if cell == null:
+		return -INF
+	var best := -INF
+	for id in (cell as PackedInt32Array):
+		var r: int = id * RSTRIDE
+		if _ramp[r + 9] == 0.0:
+			continue
+		var dx: float = x - _ramp[r]
+		var dz: float = z - _ramp[r + 1]
+		var c: float = _ramp[r + 2]
+		var sn: float = _ramp[r + 3]
+		var lx: float = dx * c + dz * sn
+		var lz: float = -dx * sn + dz * c
+		if absf(lx) > _ramp[r + 4] or absf(lz) > _ramp[r + 5]:
+			continue
+		var t: float = (lz + _ramp[r + 5]) / (2.0 * _ramp[r + 5])
+		var h: float = lerpf(_ramp[r + 6], _ramp[r + 7], t)
+		if h <= y + 0.55 and h > best:
+			best = h
+	return best
+
 static func set_height(id: int, h: float) -> void:
 	var b := id * STRIDE
 	_ent[b + 4] = h

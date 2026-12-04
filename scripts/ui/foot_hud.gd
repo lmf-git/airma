@@ -43,10 +43,17 @@ func draw() -> void:
 			# nothing a triangle can be made of, and the fill says so.
 			if not sp.is_finite() or absf(sp.x) > 1.0e5 or absf(sp.y) > 1.0e5 or far < 0.3:
 				continue
+			# Off the screen there is nothing to mark. Projected far out to the
+			# side, a small triangle was too thin against its own coordinates for
+			# the polygon fill to triangulate ("Invalid polygon data").
+			if not h.get_viewport_rect().grow(40.0).has_point(sp):
+				continue
 			var a: float = clampf(1.15 - far / 160.0, 0.25, 0.9)
 			var blue := Color(0.35, 0.72, 1.0, a)
-			h.draw_colored_polygon(PackedVector2Array([sp + Vector2(-5, -8), sp + Vector2(5, -8),
-				sp + Vector2(0, 0)]), blue)
+			# a primitive, not a polygon: three points are a triangle without
+			# asking the triangulator
+			h.draw_primitive(PackedVector2Array([sp + Vector2(-5, -8), sp + Vector2(5, -8),
+				sp + Vector2(0, 0)]), PackedColorArray([blue, blue, blue]), PackedVector2Array())
 			if far < 40.0:
 				h._txt(Vector2(sp.x - 60.0, sp.y - 12.0), sd.callsign, 11, blue,
 					HORIZONTAL_ALIGNMENT_CENTER, 120.0)
@@ -347,7 +354,7 @@ func draw() -> void:
 			ly += 18.0
 	if not CqbMatch.scripted and not (w._ads > 0.5 and not g.has("launcher")):
 		h._txt(Vector2(26, vp.y - 40.0),
-			"F2 keys   SPACE vault/climb walls   C crouch   Z prone   F pick up   Q/E lean   G grenade   X flashbang   P view   on the sights: ↑↓←→ dial the scope",
+			"F2 keys   SPACE vault/climb walls   C crouch   Z prone   F pick up   Q/E lean   G grenade   X flashbang   T knife   B binoculars   P view   on the sights: ↑↓←→ dial the scope",
 			13, Color(0.85, 0.92, 1.0))
 	h._draw_log(vp)
 	if h.mode != null and is_instance_valid(h.mode):

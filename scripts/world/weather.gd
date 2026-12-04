@@ -264,6 +264,8 @@ uniform float horizon_dip = 0.0;
 uniform vec3 sky_up = vec3(0.0, 1.0, 0.0);
 // 0 in the air, 1 well above it: in space the stars are out by day too.
 uniform float space_k = 0.0;
+// How much sky one pixel is, radians: the size a star is drawn.
+uniform float star_px = 0.0018;
 
 group_uniforms cloud;
 uniform float coverage = 0.48;      // 0 clear, 1 solid
@@ -568,9 +570,20 @@ void sky() {
 		// this supplies exactly that: at sea level it is opaque and they cannot
 		// be seen, and as it thins they come out on their own.
 		if (up > -0.05 || space_k > 0.0) {
-			vec3 sp = floor(dir * 780.0);
-			float star = hash13(sp);
-			star = pow(max(star - 0.9965, 0.0) * 285.0, 2.2);
+			// Each star a point in its cell, drawn as a spot a pixel or so
+			// across. A star was a whole cell of a grid finer than the pixels,
+			// lit or not: which cell a pixel landed in changed as the view
+			// turned, and the stars sparkled and hopped about.
+			vec3 sp = floor(dir * 210.0);
+			float hs = hash13(sp);
+			float star = 0.0;
+			if (hs > 0.988) {
+				vec3 off = vec3(hash13(sp + 17.1), hash13(sp + 41.7), hash13(sp + 73.3)) * 0.4 + 0.3;
+				vec3 sdir = normalize(sp + off);
+				float a = length(cross(dir, sdir));
+				float w = max(star_px, 2e-5) * 0.85;
+				star = pow((hs - 0.988) / 0.012, 3.0) * exp(-(a * a) / (w * w)) * 1.8;
+			}
 			// Above the air there is no scattered sunlight to hide them, but
 			// there is a sunlit planet filling half the view, and against that
 			// an eye -- or a camera -- stopped down for the daylight does not

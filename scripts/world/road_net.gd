@@ -1416,6 +1416,14 @@ func _push_segments() -> void:
 	var n := 0
 	for src in [ROADS, segments]:
 		n += (src as Array).size()
+	# and the approaches: the stretch from the ground up onto a bridge or
+	# into a tunnel mouth is drawn (`road_draw`) but is not in `ROADS`, so
+	# nothing placing a tree or a mast knew there was a road there
+	var approaches := PackedFloat32Array()
+	for i in range(0, road_draw.size(), 8):
+		if road_draw[i + 7] != 0.0:
+			approaches.append_array([road_draw[i], road_draw[i + 1], road_draw[i + 2], road_draw[i + 3]])
+	n += int(approaches.size() / 4.0)
 	flat.resize(n * 4)
 	var w := 0
 	for src in [ROADS, segments]:
@@ -1427,6 +1435,8 @@ func _push_segments() -> void:
 			flat[w + 2] = b.x
 			flat[w + 3] = b.y
 			w += 4
+	for k in approaches.size():
+		flat[w + k] = approaches[k]
 	Sim.native.set_segments(flat)
 	segments_indexed = n
 

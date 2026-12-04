@@ -28,6 +28,8 @@ func parse_arg(a: String) -> bool:
 		Engine.max_fps = 0
 	elif a == "--cloudtest":
 		_cloud_test = true
+	elif a.begins_with("--skyshot="):
+		_sky_shot = a.substr(10)
 	elif a == "--globeworld":
 		_globe_world = true
 	elif a == "--charttest":
@@ -468,6 +470,62 @@ func _mesh_tris(m: Mesh) -> int:
 	return t
 #endregion
 
+
+#region --skyshot
+## --skyshot=DIR (windowed): the cloud deck from in it, from just over its top
+## and from orbit, and the stars at night, as pictures to look at.
+var _sky_shot := ""
+var _sky_busy := false
+
+func tick_sky_shot() -> bool:
+	if _sky_shot == "" or _sky_busy:
+		return _sky_busy
+	_sky_busy = true
+	_run_sky_shot()
+	return true
+
+func _run_sky_shot() -> void:
+	for k in 60:
+		await world.get_tree().process_frame
+	DirAccess.make_dir_recursive_absolute(_sky_shot)
+	var cam := Camera3D.new()
+	world.add_child(cam)
+	cam.fov = 70.0
+	cam.near = 0.5
+	cam.far = 400000.0
+	cam.make_current()
+	var g: float = Sim.height_at(0.0, 0.0)
+	var shots := [["in_deck", Vector3(0, 2900, 0), Vector3(1, 2900, -1000)],
+		["over_deck", Vector3(0, 3800, 0), Vector3(1, 3790, -1000)],
+		["high_over", Vector3(0, 6500, 0), Vector3(1, 6300, -1000)],
+		["orbit", Vector3(0, 420000, 0), Vector3(1, 0, -150000)]]
+	for sh in shots:
+		var eye: Vector3 = sh[1]
+		eye.y += g if eye.y < 100000 else 0.0
+		var at: Vector3 = sh[2]
+		at.y += g if at.y > 0.0 and at.y < 100000 else 0.0
+		cam.global_transform = Transform3D(Basis.looking_at(at - eye, Vector3.UP), eye)
+		for f in 3:
+			# the shells are carried to the camera in the world's own frame
+			await world.get_tree().process_frame
+		for f in 30:
+			await world.get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png("%s/sky_%s.png" % [_sky_shot, sh[0]])
+	# night, from the ground, looking up and out
+	if is_instance_valid(world.weather):
+		world.weather.time_of_day = 0.5
+		world.weather.time_rate = 0.0
+		world.weather._apply_sun(true)
+	cam.global_transform = Transform3D(Basis.looking_at(Vector3(0, 0.5, -1), Vector3.UP),
+		Vector3(0, g + 30.0, 0))
+	for f in 40:
+		await world.get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	world.get_viewport().get_texture().get_image().save_png("%s/sky_night.png" % _sky_shot)
+	print("[skyshot] done")
+	world.get_tree().quit()
+#endregion
 
 #region --cloudtest
 var _cloud_test := false

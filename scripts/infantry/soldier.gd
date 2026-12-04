@@ -190,7 +190,53 @@ func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
 		_last_head = r.x > 2.0
 		_last_low = r.x < 0.9
 		_shot_now = true
+		_hit_dir = (to - from).normalized()
 	return r
+
+## The way the last round to find him was going.
+var _hit_dir := Vector3.ZERO
+## A moment after a hit when his feet are not his own.
+var _stagger := 0.0
+
+## Knocked by a round: his body (`Pilot.flinch`), a step the way it pushed
+## him, and a moment before he is walking where he means to again.
+func _knocked(push: Vector3, at_h: float, force: float) -> void:
+	if not alive or ghost:
+		return
+	if is_instance_valid(body):
+		body.flinch(push, at_h, force)
+	var flat := Vector3(push.x, 0.0, push.z)
+	if flat.length() > 0.01:
+		vel += flat.normalized() * 2.6 * force
+	_stagger = maxf(_stagger, 0.25 + 0.25 * force)
+
+## Stabbed: thrown by it, and the wound (`Melee.strike`).
+func melee_hit(push: Vector3, amount: float, from: Node) -> void:
+	if not alive:
+		return
+	_knocked(push, 1.2, 1.4)
+	var was: String = KillFeed.cause
+	KillFeed.cause = "knife"
+	take_hit(amount, from)
+	KillFeed.cause = was
+
+## His own knife: how far through the stab he is (-1 not stabbing), whether
+## it has landed yet, and how long before he can again.
+var _melee_t := -1.0
+var _melee_done := false
+var _melee_cd := 0.0
+
+## A blast went off at `at`; `k` 1 on top of it, 0 at the edge of its reach.
+func blast_push(at: Vector3, k: float) -> void:
+	if not alive or ghost:
+		return
+	var away: Vector3 = global_position + Vector3(0, 0.9, 0) - at
+	away.y = 0.0
+	away = away.normalized() if away.length() > 0.05 else Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)).normalized()
+	if is_instance_valid(body):
+		body.flinch(away, 1.2, 0.5 + 1.1 * k)
+	vel += away * (2.0 + 7.0 * k)
+	_stagger = maxf(_stagger, 0.35 + 0.6 * k)
 
 ## A round found him just now: the damage that follows is a round's, and he
 ## falls whole from it (`Ragdoll.fall`). Explosions do not come through here.
@@ -232,6 +278,9 @@ func take_hit(amount: float, from: Node = null) -> void:
 		amount -= taken
 	health -= amount
 	_last_amount = amount
+	if _last_shot and health > 0.0 and _hit_dir != Vector3.ZERO:
+		_knocked(_hit_dir, 1.68 if _last_head else (0.5 if _last_low else 1.2),
+			clampf(amount / 45.0, 0.3, 1.3))
 	if amount >= 120.0:
 		_last_head = false
 	_hurt_recent = 2.5
@@ -632,7 +681,8 @@ func _watchdog() -> void:
 
 func _at_goal(within: float) -> bool:
 	return _goal != Vector3.INF \
-		and Vector2(global_position.x - _goal.x, global_position.z - _goal.z).length() < within
+		and Vector2(global_position.x - _goal.x, global_position.z - _goal.z).length() < within \
+		and (not _goal_up or absf(global_position.y - _goal.y) < 1.6)
 
 ## As near as the route will take him. A goal across a wall or inside a
 ## courtyard with no way in gets a route that stops short of it, and a man who
@@ -652,6 +702,11 @@ func _set_goal(at: Vector3) -> void:
 	_goal = at
 	_path_i = 0
 	_repath = randf_range(2.0, 3.2)
+	_path_y = PackedFloat32Array()
+	_goal_up = false
+	# Up or down a building's stairs: a route through its floors
+	if _floors_route(at):
+		return
 	# Off the street fight's own grid -- a goal out of town, or a man who has
 	# walked out of it -- the route is the map-wide one, which comes back in a
 	# frame or two: until it does he heads straight for it.
@@ -668,6 +723,67 @@ func _set_goal(at: Vector3) -> void:
 	_path = arena.path(global_position, at)
 	Sim.prof_end(&"ai.path", _pp)
 
+## The height of each point of `_path` where it matters -- on the stairs and
+## the floors above the street -- and `NO_Y` where it does not. Empty for a
+## route on the street alone.
+var _path_y := PackedFloat32Array()
+const NO_Y := -1e9
+## The goal is up a building's stairs: he is not there until he is on its floor.
+var _goal_up := false
+## How fast he is falling: off a landing, or a floor that has gone.
+var _vy := 0.0
+
+## A goal on an upper floor, or a man on one: the way there is by the stairs
+## (`BuildingShell.route`), the street legs of it on the fight's own grid.
+## False when neither end is upstairs, or there is no way.
+func _floors_route(at: Vector3) -> bool:
+	if arena == null or TownSet.live.is_empty():
+		return false
+	var here: BuildingShell = TownSet.shell_at(global_position)
+	var there: BuildingShell = TownSet.shell_at(at)
+	var k0: int = here.level_at(global_position) if here != null else 0
+	var k1: int = there.level_at(at) if there != null else 0
+	if k0 <= 0 and k1 <= 0:
+		return false
+	var street := func(a: Vector3, b: Vector3) -> PackedVector3Array:
+		var out := PackedVector3Array()
+		var inside: BuildingShell = TownSet.shell_at(b)
+		var flat: PackedVector2Array = arena.path_inside(a, b, inside) \
+			if inside != null and arena.has_method("path_inside") else arena.path(a, b)
+		for q in flat:
+			out.append(Vector3(q.x, NO_Y, q.y))
+		out.append(Vector3(b.x, NO_Y, b.z))
+		return out
+	var pts := PackedVector3Array()
+	if here != null and here == there:
+		pts = here.route(k0, global_position, k1, at, street)
+	else:
+		var from: Vector3 = global_position
+		if here != null and k0 > 0:
+			# down and out of the stairwell's door onto the ground floor
+			var out_pt: Vector3 = here.door_points(0, here.flight_points(0)[0])[1]
+			var down: PackedVector3Array = here.route(k0, from, 0, out_pt, street)
+			if down.is_empty():
+				return false
+			pts.append_array(down)
+			from = out_pt
+		if there != null and k1 > 0:
+			var up: PackedVector3Array = there.route(0, from, k1, at, street)
+			if up.is_empty():
+				return false
+			pts.append_array(up)
+		else:
+			pts.append_array(street.call(from, at))
+	if pts.is_empty():
+		return false
+	_path = PackedVector2Array()
+	_path_y = PackedFloat32Array()
+	for q in pts:
+		_path.append(Vector2(q.x, q.z))
+		_path_y.append(q.y)
+	_goal_up = k1 > 0
+	return true
+
 ## A map-wide route, asked for when the goal was off the fight's grid.
 var _far_req := -1
 var _far_goal := Vector3.INF
@@ -682,6 +798,7 @@ func _far_route(pts: PackedVector3Array, _ok: bool) -> void:
 	if p2.is_empty():
 		p2.append(Vector2(_goal.x, _goal.z))
 	_path = p2
+	_path_y = PackedFloat32Array()
 	_path_i = 0
 
 # ------------------------------------------------------------------- movement
@@ -743,6 +860,10 @@ func _move(delta: float) -> void:
 	if _nudge_t > 0.0:
 		_nudge_t -= delta
 		wish = wish * 0.35 + _nudge
+	if _stagger > 0.0:
+		# knocked: his feet are getting back under him
+		_stagger -= delta
+		wish *= 0.25
 	crouching = _kneel and wish.length() < 0.1
 	if crouching:
 		speed = 1.8
@@ -763,11 +884,22 @@ func _move(delta: float) -> void:
 	vel = flat
 	var was := global_position
 	var p: Vector3 = was + flat * delta
-	# On the ground as it is drawn, or the deck of a bridge: what his legs
-	# reach for (see `Pilot._floor_under`), so they do not fold into the grass
-	# or hang over it.
-	p.y = maxf(Terrain.drawn_ground(p.x, p.z, was + Vector3(0.0, 1.7, 0.0)),
-		Sim.roads.bridge_floor(p.x, p.z, was.y))
+	# On the ground as it is drawn, the deck of a bridge, a floor, a flight
+	# of stairs: what his legs reach for (see `Pilot._floor_under`), so they
+	# do not fold into the grass or hang over it. Off the edge of one, he
+	# falls.
+	var under: float = Terrain.foot_ground(p.x, p.z, was.y, was + Vector3(0.0, 1.7, 0.0))
+	if was.y - under < 0.45:
+		p.y = under
+		_vy = 0.0
+	else:
+		_vy -= 9.81 * delta
+		p.y = maxf(under, was.y + _vy * delta)
+		if p.y <= under:
+			# a long way down hurts
+			if _vy < -13.0:
+				take_hit((-_vy - 13.0) * 7.5, null)
+			_vy = 0.0
 	var hit_id: int = Obstacles.blocks(p, BODY_R)
 	if hit_id >= 0:
 		var try_x := Vector3(p.x, p.y, was.z)
@@ -798,7 +930,7 @@ func _move(delta: float) -> void:
 		if _stuck > 0.8:
 			if _was.distance_to(p) < 0.35:
 				_stuck_n += 1
-				if Obstacles.blocks(p, BODY_R) >= 0:
+				if Obstacles.blocks(p, BODY_R) >= 0 and _path_y.is_empty():
 					# Inside something -- shouldered into it by the man beside
 					# him, or put down on its edge. Every step from in there is
 					# refused, the one he is standing in included, and he stood
@@ -859,6 +991,9 @@ func _off_route() -> bool:
 	if _path_i >= _path.size():
 		return true
 	var wp: Vector2 = _path[_path_i]
+	if _path_i < _path_y.size() and _path_y[_path_i] > NO_Y * 0.5 \
+			and absf(_path_y[_path_i] - global_position.y) > 3.2:
+		return true
 	return Vector2(wp.x - global_position.x, wp.y - global_position.z).length() > 5.0
 
 ## The next stretch of the route, as a direction to walk in.
@@ -866,7 +1001,11 @@ func _along_path() -> Vector3:
 	while _path_i < _path.size():
 		var wp: Vector2 = _path[_path_i]
 		var to := Vector3(wp.x - global_position.x, 0.0, wp.y - global_position.z)
-		if to.length() < 1.1 and _path_i < _path.size() - 1:
+		# on the stairs a point is passed on its own floor, not under it
+		var level_ok: bool = _path_i >= _path_y.size() or _path_y[_path_i] < NO_Y * 0.5 \
+			or absf(_path_y[_path_i] - global_position.y) < 1.4
+		if to.length() < (0.7 if _path_y.size() > 0 else 1.1) and level_ok \
+				and _path_i < _path.size() - 1:
 			_path_i += 1
 			continue
 		if to.length() < 0.3:
@@ -876,6 +1015,27 @@ func _along_path() -> Vector3:
 
 # -------------------------------------------------------------------- shooting
 func _shoot(delta: float) -> void:
+	_melee_cd = maxf(_melee_cd - delta, 0.0)
+	if _melee_t >= 0.0:
+		_melee_t += delta / Melee.SPAN
+		if not _melee_done and _melee_t >= Melee.STRIKE:
+			_melee_done = true
+			Melee.strike(self, Melee.victim(self, team, Vector3(-sin(yaw), 0.0, -cos(yaw))))
+		if _melee_t >= 1.0:
+			_melee_t = -1.0
+		return
+	# a man in arm's reach gets the knife, not the rifle: there is no time to
+	# bring it round on him
+	if is_instance_valid(target) and _melee_cd <= 0.0 and target.has_method("melee_hit"):
+		var to: Vector3 = target.global_position - global_position
+		var alive_t: bool = target.is_alive() if target.has_method("is_alive") else true
+		if alive_t and absf(to.y) < 1.2 and Vector2(to.x, to.z).length() < Melee.REACH * 0.9:
+			yaw = atan2(-to.x, -to.z)
+			_melee_t = 0.0
+			_melee_done = false
+			_melee_cd = 1.1 / skill
+			Melee.swish(self)
+			return
 	_cd = maxf(_cd - delta, 0.0)
 	_pause = maxf(_pause - delta, 0.0)
 	var world := get_tree().current_scene
@@ -983,6 +1143,11 @@ func _pose(delta: float, moved: Vector3) -> void:
 	body.in_ads = 1.0 if state == FIGHT else 0.0
 	body.in_reload = (1.0 - clampf(_reload / _reload_span, 0.0, 1.0)) if _reload > 0.0 else -1.0
 	body.in_foot_ik = far < 45.0
+	if _melee_t >= 0.0:
+		body.in_action = "stab"
+		body.in_action_t = _melee_t
+	elif body.in_action == "stab":
+		body.in_action = ""
 	_anim_acc += delta
 	_anim_n += 1
 	var every: int = 1 if looks < 60.0 else (2 if looks < 130.0 else 4)

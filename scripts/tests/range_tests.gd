@@ -228,6 +228,10 @@ func _run_range_cam(arg: String) -> void:
 			var ridden: Variant = world.cam.get("weapon_cam")
 			if ridden != null and is_instance_valid(ridden):
 				var rn: Node3D = ridden
+				var rp2: Vector3 = rn.get_global_transform_interpolated().origin
+				var back2: Vector3 = (world.cam.global_position - rp2).normalized()
+				var fly2: Vector3 = ((rn as Tracer).vel as Vector3).normalized()
+				print("[rangecam] mid: camera %.0f deg off straight behind the round" % rad_to_deg(back2.angle_to(-fly2)))
 				print("[rangecam] riding %s: cal %s, ride scale %.4f, camera %.3f m off it, near %.3f, round model %s" % [
 					kit, str((rn as Tracer).cal.get("name", "none")), float(rn.call("ride_scale")),
 					world.cam.global_position.distance_to(rn.get_global_transform_interpolated().origin), world.cam.near,

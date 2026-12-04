@@ -824,15 +824,21 @@ static func _blast_infantry(world: Node, pos: Vector3, r: float) -> void:
 	if mute_blast or world == null or not world.is_inside_tree():
 		return
 	# a blast nobody has named is a blast
+	# the dead are thrown as well as the living
+	Ragdoll.blast(pos, r * 1.7)
 	var was_cause: String = KillFeed.cause
 	if was_cause == "":
 		KillFeed.cause = "explosion"
 	for n in world.get_tree().get_nodes_in_group("infantry"):
 		if not is_instance_valid(n) or not n.has_method("take_hit"):
 			continue
+		var d: float = ((n as Node3D).global_position + Vector3(0, 0.9, 0)).distance_to(pos)
+		# knocked about further out than it hurts, and whichever side it was
+		# meant for: a blast spared to a side still shoves its men
+		if d < r * 1.7 and n.has_method("blast_push"):
+			n.blast_push(pos, 1.0 - d / (r * 1.7))
 		if spare_team >= 0 and "team" in n and n.team == spare_team:
 			continue
-		var d: float = ((n as Node3D).global_position + Vector3(0, 0.9, 0)).distance_to(pos)
 		if d < r:
 			n.take_hit(280.0 * pow(1.0 - d / r, 1.2), credit if is_instance_valid(credit) else null)
 	KillFeed.cause = was_cause

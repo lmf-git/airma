@@ -33,6 +33,15 @@ func parse_arg(a: String) -> bool:
 		_nav_drive_modes = [true, false] if not a.contains("=") else [a.get_slice("=", 1) == "routed"]
 	elif a == "--navfly":
 		_nav_fly = true
+	elif a == "--craneprobe":
+		_crane_probe = true
+	elif a == "--roadclear":
+		_road_clear = true
+	elif a == "--densetest":
+		_dense_test = true
+	elif a.begins_with("--denseshot="):
+		_dense_test = true
+		_dense_shot = a.substr(12)
 	elif a == "--bridgefall":
 		_bridge_fall = true
 	elif a.begins_with("--bridgefallshot="):
@@ -1418,4 +1427,302 @@ func _run_nav_fly() -> void:
 		lowest, h.leg.got if is_instance_valid(h) else -1])
 	var ok: bool = alive and t_in >= 0.0 and inside < 6000.0 / 58.0 * 0.8 and lowest > 8.0
 	print("[navfly] RESULT: %s" % ("ok" if ok else "FAILED"))
+#endregion
+
+
+#region --craneprobe
+## Which town the street fight is in, and whether its building site got the
+## tower crane. --preset=cqb:foot --cqbtown=N --craneprobe
+var _crane_probe := false
+
+func tick_crane_probe() -> void:
+	if not _crane_probe or not world.running or world.cqb == null:
+		return
+	if not world.cqb.get("ready_done") and world.cqb.crane_at == Vector3.INF and Engine.get_physics_frames() < 3000:
+		return
+	_crane_probe = false
+	var sites: Array = Scenery.current.sites
+	var t: Dictionary = sites[clampi(CqbMatch.town, 0, sites.size() - 1)]
+	print("[crane] town %d of %d: %s (r %.0f m): crane %s" % [CqbMatch.town, sites.size(),
+		String(t.get("name", "?")), float(t["r"]),
+		"YES" if world.cqb.crane_at != Vector3.INF else "no"])
+	world.get_tree().quit()
+#endregion
+
+
+#region --densetest
+## The near country (`Undergrowth`): an eye taken low across open country,
+## how much stands round it, what it costs to lay out, and whether anything
+## stands where it should not. --preset=free:f16 --densetest
+## (--denseshot=DIR, windowed: the same ground with and without it)
+var _dense_test := false
+var _dense_shot := ""
+
+func tick_dense_test() -> void:
+	if _dense_test and world.running:
+		_dense_test = false
+		_run_dense_test()
+
+## Somewhere well out in the country: dry, off the roads, clear of every town.
+func _dense_spot() -> Vector3:
+	var sc: Scenery = Scenery.current
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for k in 4000:
+		var x := rng.randf_range(-15000, 15000)
+		var z := rng.randf_range(-15000, 15000)
+		var y: float = Sim.height_at(x, z)
+		if y < Sim.sea_at(x, z) + 20.0 or Sim.roads.road_distance(x, z) < 300.0:
+			continue
+		var clear := true
+		for s in sc.sites:
+			if Vector2(x, z).distance_to(s["c"]) < float(s["r"]) + 2500.0:
+				clear = false
+		var fd: float = INF
+		for f in Sim.fields:
+			fd = minf(fd, Vector2(x, z).distance_to(f["at"]))
+		if fd < 4000.0:
+			clear = false
+		var biome := Sim.biomes.kind(x, z, y, Sim.normal_at(x, z).y)
+		if clear and (biome == "forest" or biome == "grass"):
+			return Vector3(x, y, z)
+	return Vector3(6000, Sim.height_at(6000, 6000), 6000)
+
+func _run_dense_test() -> void:
+	for i in 60:
+		await world.get_tree().process_frame
+	var ug: Undergrowth = Undergrowth.current
+	if ug == null:
+		print("[dense] RESULT: FAILED -- no Undergrowth")
+		return
+	ug.enabled = false
+	var bad: Array = []
+	var start := _dense_spot()
+	var heading := Vector3(1, 0, 0.3).normalized()
+	# the eye low over it, going along at 250 m/s for twelve seconds
+	var worst := 0.0
+	var t_last := Time.get_ticks_usec()
+	for f in 720:
+		var eye: Vector3 = start + heading * 250.0 * (f / 60.0)
+		eye.y = Sim.height_at(eye.x, eye.z) + 60.0
+		if f % 15 == 0 and not OS.get_cmdline_user_args().has("--densebase"):
+			ug._scan(eye)
+		await world.get_tree().process_frame
+		var now := Time.get_ticks_usec()
+		if f > 30:
+			worst = maxf(worst, (now - t_last) * 0.001)
+		t_last = now
+	# and let it finish where it stopped
+	var end_eye: Vector3 = start + heading * 3000.0
+	end_eye.y = Sim.height_at(end_eye.x, end_eye.z) + 60.0
+	ug._scan(end_eye)
+	var t_wait := Time.get_ticks_msec()
+	while ug.busy() and Time.get_ticks_msec() - t_wait < 20000:
+		await world.get_tree().process_frame
+	ug._scan(end_eye)
+	while ug.busy() and Time.get_ticks_msec() - t_wait < 20000:
+		await world.get_tree().process_frame
+	var lay: Array = ug.lay_ms.duplicate()
+	lay.sort()
+	var place: Array = ug.place_us.duplicate()
+	place.sort()
+	# within 1 km and 3 km of the eye, against the world's own scatter there
+	var near1 := 0
+	var near3 := 0
+	var on_road := 0
+	var wet := 0
+	var on_field := 0
+	var in_town := 0
+	for key in ug._tiles:
+		for p in (ug._tiles[key]["pts"] as PackedVector2Array):
+			var d: float = p.distance_to(Vector2(end_eye.x, end_eye.z))
+			if d < 1000.0:
+				near1 += 1
+			if d < 3000.0:
+				near3 += 1
+			if Sim.roads.road_distance(p.x, p.y) < 4.0:
+				on_road += 1
+			if Sim.height_at(p.x, p.y) < Sim.sea_at(p.x, p.y) + 0.5:
+				wet += 1
+			if Sim.on_runway(p.x, p.y):
+				on_field += 1
+			for s in Scenery.current.sites:
+				if p.distance_to(s["c"]) < float(s["r"]) * 0.8:
+					in_town += 1
+	var old3 := 0
+	for ch in world.scenery.get_children():
+		if world.scenery._nature_xf.has(ch):
+			for t in (world.scenery._nature_xf[ch] as Array):
+				var o: Vector3 = (t as Transform3D).origin
+				if Vector2(o.x - end_eye.x, o.z - end_eye.z).length() < 3000.0 and (t as Transform3D).basis.get_scale().x > 0.01:
+					old3 += 1
+	print("[dense] eye 60 m up, 3 km across open country at 250 m/s: worst frame %.1f ms" % worst)
+	print("[dense]   %d tiles, %d standing; within 1 km %d, within 3 km %d (the world's own scatter has %d within 3 km)" % [
+		ug.tile_count(), ug.standing, near1, near3, old3])
+	if lay.size() > 0:
+		print("[dense]   a tile laid out on a worker in %.1f ms median, %.1f worst; handed over on the main thread in %.2f ms median, %.2f worst" % [
+			float(lay[int(lay.size() * 0.5)]), float(lay[lay.size() - 1]),
+			float(place[int(place.size() * 0.5)]) * 0.001, float(place[place.size() - 1]) * 0.001])
+	print("[dense]   standing where it should not: %d on roads, %d in water, %d on runways, %d in towns" % [
+		on_road, wet, on_field, in_town])
+	if near3 < old3 * 5:
+		bad.append("not much denser")
+	if on_road + wet + on_field + in_town > 0:
+		bad.append("standing where it should not")
+	if place.size() > 0 and float(place[place.size() - 1]) > 8000.0:
+		bad.append("main thread hand-over too slow")
+	# a crater in the middle of it
+	var hole := end_eye + heading * 120.0
+	hole.y = Sim.height_at(hole.x, hole.z)
+	var before := 0
+	for key in ug._tiles:
+		for p in (ug._tiles[key]["pts"] as PackedVector2Array):
+			if p.distance_to(Vector2(hole.x, hole.z)) < 20.0:
+				before += 1
+	Craters.dig(hole, 20.0, 6.0)
+	var t2 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t2 < 500 or (ug.busy() and Time.get_ticks_msec() - t2 < 10000):
+		await world.get_tree().process_frame
+	var after := 0
+	for key in ug._tiles:
+		for p in (ug._tiles[key]["pts"] as PackedVector2Array):
+			if p.distance_to(Vector2(hole.x, hole.z)) < 20.0:
+				after += 1
+	# and dropped and laid out again: still not there
+	ug.recharted()
+	ug._scan(end_eye)
+	var t3 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t3 < 300 or (ug.busy() and Time.get_ticks_msec() - t3 < 20000):
+		await world.get_tree().process_frame
+	var again := 0
+	for key in ug._tiles:
+		for p in (ug._tiles[key]["pts"] as PackedVector2Array):
+			if p.distance_to(Vector2(hole.x, hole.z)) < 20.0:
+				again += 1
+	print("[dense]   a crater 20 m across the middle of it: %d standing in it before, %d after, %d laid out again" % [before, after, again])
+	if after > 0 or again > 0:
+		bad.append("standing in a crater")
+	if _dense_shot != "":
+		await _dense_photos(end_eye, heading)
+	print("[dense] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+
+func _dense_photos(eye: Vector3, heading: Vector3) -> void:
+	DirAccess.make_dir_recursive_absolute(_dense_shot)
+	var cam := Camera3D.new()
+	world.add_child(cam)
+	cam.far = 30000.0
+	var at := eye - heading * 600.0
+	at.y = Sim.height_at(at.x, at.z) + 90.0
+	var look := at + heading * 1000.0
+	look.y = Sim.height_at(look.x, look.z)
+	cam.global_transform = Transform3D(Basis.looking_at(look - at, Vector3.UP), at)
+	cam.make_current()
+	for k in 2:
+		Undergrowth.current.visible = k == 0
+		for i in 20:
+			await world.get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		world.get_viewport().get_texture().get_image().save_png("%s/dense_%s.png" % [_dense_shot, "on" if k == 0 else "off"])
+	Undergrowth.current.visible = true
+	cam.queue_free()
+#endregion
+
+
+#region --roadclear
+## Nothing standing on a road: every tree, rock and bush the world scattered,
+## and every solid box out in the country, against the drawn network --
+## carriageway, kerbs and the stretches up onto bridges and into tunnels.
+## --preset=free:f16 --roadclear
+var _road_clear := false
+
+func tick_road_clear() -> void:
+	if _road_clear and world.running:
+		_road_clear = false
+		_run_road_clear()
+
+func _run_road_clear() -> void:
+	for i in 30:
+		await world.get_tree().process_frame
+	var sc: Scenery = world.scenery
+	var by_kind := {}
+	var total := 0
+	var pts := PackedVector2Array()
+	var names: Array = []
+	for ch in sc.get_children():
+		if not sc._nature_xf.has(ch):
+			continue
+		var kind: String = String(ch.name).get_slice("_", 0)
+		for t in (sc._nature_xf[ch] as Array):
+			var xf: Transform3D = t
+			if xf.basis.get_scale().x < 0.01:
+				continue
+			var w: Vector3 = Sim.boot_to_world(xf.origin)
+			pts.append(Vector2(w.x, w.z))
+			names.append([kind, xf.basis.get_scale().x])
+	var d: PackedFloat32Array = Sim.roads.road_distances(pts)
+	for k in pts.size():
+		total += 1
+		var crown: float = float(Scenery.SCAT_CROWN.get(names[k][0], 2.0)) * float(names[k][1])
+		# the trunk on the carriageway, or the crown over it
+		if d[k] < Sim.roads.ROAD_HALF + crown * 0.5:
+			by_kind[names[k][0]] = int(by_kind.get(names[k][0], 0)) + 1
+	# the near layer, round a few spots along the roads
+	var ug: Undergrowth = Undergrowth.current
+	var ug_bad := 0
+	var ug_n := 0
+	if ug != null:
+		ug.enabled = false
+		var r: Array = Sim.roads.ROADS
+		for k2 in 6:
+			var leg: Array = r[int(k2 * r.size() / 6.0)]
+			var mid: Vector2 = ((leg[0] as Vector2) + (leg[1] as Vector2)) * 0.5
+			ug._scan(Vector3(mid.x, Sim.height_at(mid.x, mid.y) + 40.0, mid.y))
+			var t0 := Time.get_ticks_msec()
+			while (ug.busy() or Time.get_ticks_msec() - t0 < 200) and Time.get_ticks_msec() - t0 < 20000:
+				await world.get_tree().process_frame
+			ug._scan(Vector3(mid.x, Sim.height_at(mid.x, mid.y) + 40.0, mid.y))
+			while ug.busy() and Time.get_ticks_msec() - t0 < 20000:
+				await world.get_tree().process_frame
+		var up := PackedVector2Array()
+		for key in ug._tiles:
+			up.append_array(ug._tiles[key]["pts"] as PackedVector2Array)
+		var ud: PackedFloat32Array = Sim.roads.road_distances(up)
+		ug_n = up.size()
+		for k3 in ud.size():
+			if ud[k3] < Sim.roads.ROAD_HALF + 1.0:
+				ug_bad += 1
+	# solid boxes out of town, standing on a carriageway
+	var box_bad := {}
+	var boxes := 0
+	for id in Obstacles._dead.size():
+		if Obstacles._dead[id] != 0:
+			continue
+		var b: int = id * Obstacles.STRIDE
+		var c := Vector2(Obstacles._ent[b], Obstacles._ent[b + 2])
+		var inside := false
+		for s in sc.sites:
+			if c.distance_to(s["c"]) < float(s["r"]) * 1.2:
+				inside = true
+				break
+		if inside:
+			continue
+		boxes += 1
+		var half: float = minf(Obstacles._ent[b + 3], Obstacles._ent[b + 5])
+		if Sim.roads.road_distance(c.x, c.y) < Sim.roads.ROAD_HALF + half * 0.5:
+			var key2 := "%.0fx%.0fx%.0f" % [Obstacles._ent[b + 3] * 2.0, Obstacles._ent[b + 4], Obstacles._ent[b + 5] * 2.0]
+			box_bad[key2] = int(box_bad.get(key2, 0)) + 1
+			var fd := INF
+			for f in Sim.fields:
+				fd = minf(fd, c.distance_to(f["at"]))
+			print("[roadclear]   box %d %s at %s: %.0f m off the centreline, %.0f m from an airfield, heap %s" % [
+				id, key2, str(c.round()), Sim.roads.road_distance(c.x, c.y), fd, str(Obstacles.is_rubble(id))])
+	var nb := 0
+	for v in box_bad.values():
+		nb += int(v)
+	print("[roadclear] the world's scatter: %d of %d on a road %s" % [
+		by_kind.values().reduce(func(a, x): return a + int(x), 0), total, str(by_kind)])
+	print("[roadclear] the near layer round six roads: %d of %d on a road" % [ug_bad, ug_n])
+	print("[roadclear] solid boxes out of town: %d of %d on a road %s" % [nb, boxes, str(box_bad)])
+	var ok: bool = by_kind.is_empty() and ug_bad == 0 and nb == 0
+	print("[roadclear] RESULT: %s" % ("ok" if ok else "FAILED"))
 #endregion

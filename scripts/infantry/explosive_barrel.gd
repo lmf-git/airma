@@ -57,10 +57,8 @@ static func _build_mesh() -> ArrayMesh:
 	# a hazard band on the front (built lying along z, like the drum)
 	MeshKit.box(st, Vector3(0.30, 0.012, 0.16), Vector3(0.0, RADIUS + 0.004, HEIGHT * 0.5))
 	var m := MeshKit.finish(st)
-	var mat := MeshKit.mat(Color.WHITE, 0.6, 0.35)
-	mat.vertex_color_use_as_albedo = true
-	mat.vertex_color_is_srgb = true
-	m.surface_set_material(0, mat)
+	# painted steel, knocked about: the colours are the mesh's own
+	m.surface_set_material(0, PropSkin.mat(PropSkin.PAINT, Color.WHITE, 0.6, 0.35, 1.0, true))
 	# MeshKit.cone lofts along z: stand it up
 	var out := ArrayMesh.new()
 	var arr: Array = m.surface_get_arrays(0)
@@ -73,7 +71,7 @@ static func _build_mesh() -> ArrayMesh:
 	arr[Mesh.ARRAY_VERTEX] = vs
 	arr[Mesh.ARRAY_NORMAL] = ns
 	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	out.surface_set_material(0, mat)
+	out.surface_set_material(0, m.surface_get_material(0))
 	return out
 
 ## Out to the corners of its box: a round is stopped on the box, and a ball

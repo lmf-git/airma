@@ -197,6 +197,8 @@ func tick_main(delta: float) -> bool:
 		return true
 	if session_tests.tick_faction():
 		return true
+	if planet_tests.tick_sky_shot():
+		return true
 	if planet_tests.tick_cloud():
 		return true
 	if weapon_tests.tick_tracer():
@@ -346,6 +348,15 @@ func tick_main(delta: float) -> bool:
 func tick_after_street(delta: float) -> void:
 	infantry_tests.tick_cqb(delta)
 	infantry_tests.tick_obs()
+	infantry_tests.tick_floors_test()
+	infantry_tests.tick_cars_test()
+	infantry_tests.tick_flinch_test()
+	infantry_tests.tick_knife_test()
+	infantry_tests.tick_gundeath_test()
+	infantry_tests.tick_ragshot_test()
+	infantry_tests.tick_deployhold_test()
+	infantry_tests.tick_dot_shot()
+	infantry_tests.tick_bino_test()
 	infantry_tests.tick_gib()
 	infantry_tests.tick_round()
 	infantry_tests.tick_prone()
@@ -389,6 +400,9 @@ func tick_after_street(delta: float) -> void:
 	town_ground_tests.tick_nav_test()
 	town_ground_tests.tick_nav_drive()
 	town_ground_tests.tick_nav_fly()
+	town_ground_tests.tick_crane_probe()
+	town_ground_tests.tick_dense_test()
+	town_ground_tests.tick_road_clear()
 	town_ground_tests.tick_ramp_ground()
 	town_ground_tests.tick_span_bodies()
 	town_ground_tests.tick_junctions()

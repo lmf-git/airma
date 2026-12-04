@@ -1140,6 +1140,12 @@ func _tick_walk_p(delta: float) -> void:
 		vel.y = 0.0
 		on_floor = true
 		_fall_peak = 0.0
+	elif on_floor and vel.y <= 0.0 and global_position.y - ground < 0.45 \
+			and Obstacles.ramp_floor(gx, gz, global_position.y) > -1e8:
+		# down a flight of stairs he keeps his feet on them, rather than
+		# stepping off each one into the air
+		global_position.y = ground
+		vel.y = 0.0
 	else:
 		on_floor = global_position.y - ground < 0.05
 	if dead:
@@ -1156,6 +1162,11 @@ func _tick_walk_p(delta: float) -> void:
 	_view(delta, Basis.IDENTITY)
 
 	_scan()
+	# A lift: called from its door, ridden from inside it.
+	_lift_here = Lift.near(global_position) if frame == null and not Lift.all.is_empty() else []
+	if not _lift_here.is_empty() and Sim.tapped(&"interact"):
+		(_lift_here[0] as Lift).call_to(int(_lift_here[1]))
+		return
 	# Into the cockpit. A hold is not got into with a key: up the open ramp
 	# on foot, or not at all (`_ramp_floor`).
 	if target_jet and Sim.tapped(&"interact"):
@@ -1495,7 +1506,7 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 	var want_ads: float = 1.0 if ((Sim.held(&"ads") or hold_ads or ads_latched)
 		and reloading <= 0.0 and not _sprint and not chute and _block < 0.3) else 0.0
 	if binos and (want_ads > 0.0 or _sprint or chute or reloading > 0.0 or _trav != ""
-			or _throw_t >= 0.0):
+			or _throw_t >= 0.0 or _melee_t >= 0.0):
 		binos = false
 	if binos:
 		want_ads = 0.0
@@ -1564,6 +1575,9 @@ func _animate(delta: float, flat: Vector3, on_ground_ik: bool) -> void:
 		elif _throw_t >= 0.0:
 			body.in_action = "throw"
 			body.in_action_t = _throw_t
+		elif _melee_t >= 0.0:
+			body.in_action = "stab"
+			body.in_action_t = _melee_t
 		else:
 			body.in_action = ""
 	body.in_turn = Vector2(wrapf(yaw - _yaw_was, -PI, PI), pitch - _pitch_was) / maxf(delta, 0.001)
@@ -1593,8 +1607,10 @@ func _view(delta: float, ref: Basis) -> void:
 	var glass: bool = _bino > 0.5
 	body.visible = not glass
 	body.set_head_visible(third and not glass)
-	var up: Basis = ref * Basis(Vector3.UP, yaw + sway.x)
-	var look: Basis = up * Basis(Vector3.RIGHT, pitch + _recoil + sway.y)
+	_jolt_step(delta)
+	var up: Basis = ref * Basis(Vector3.UP, yaw + sway.x + _jolt.y)
+	var look: Basis = up * Basis(Vector3.RIGHT, pitch + _recoil + sway.y + _jolt.x) \
+		* Basis(Vector3.BACK, _jolt.z)
 	# ALT in third person: the camera goes round him, he keeps facing where he
 	# was, and it swings back behind him when let go. Not through the sights,
 	# and not while a screen has the pointer.
@@ -1723,7 +1739,68 @@ func bullet_hit(from: Vector3, to: Vector3) -> Vector2:
 		_last_head = r.x > 2.0
 		_last_low = r.x < 0.9
 		_shot_now = true
+		_hit_dir = (to - from).normalized()
 	return r
+
+## The way the last round to find him was going.
+var _hit_dir := Vector3.ZERO
+## The view knocked off where he was looking by a hit (pitch, yaw, roll),
+## springing back: the aim goes with it, for a moment.
+var _jolt := Vector3.ZERO
+var _jolt_v := Vector3.ZERO
+
+func _jolt_step(delta: float) -> void:
+	if _jolt == Vector3.ZERO and _jolt_v == Vector3.ZERO:
+		return
+	var n: int = maxi(1, ceili(delta / 0.016))
+	var h: float = delta / float(n)
+	for i in n:
+		_jolt_v += (-170.0 * _jolt - 15.0 * _jolt_v) * h
+		_jolt += _jolt_v * h
+	if _jolt.length() + _jolt_v.length() * 0.05 < 0.0005:
+		_jolt = Vector3.ZERO
+		_jolt_v = Vector3.ZERO
+
+## Knocked: the view, the body, and a shove the way it pushed him.
+func _knocked(push: Vector3, at_h: float, force: float, shove: float) -> void:
+	if dead:
+		return
+	var l: Vector3 = global_transform.basis.orthonormalized().inverse() * push
+	l.y = 0.0
+	l = l.normalized() if l.length() > 0.01 else Vector3(0, 0, 1)
+	# pushed back, the view goes up; from the side, it turns and rolls away
+	_jolt_v += Vector3(l.z * 1.8 + (1.2 if at_h > 1.5 else 0.0), -l.x * 1.4 + randf_range(-0.6, 0.6),
+		-l.x * 1.6 + randf_range(-0.4, 0.4)) * force
+	if is_instance_valid(body):
+		body.flinch(push, at_h, force)
+	var flat := Vector3(push.x, 0.0, push.z)
+	if flat.length() > 0.01 and not sheltered:
+		vel += flat.normalized() * shove
+
+## Stabbed: thrown by it, and the wound (`Melee.strike`).
+func melee_hit(push: Vector3, amount: float, from: Node) -> void:
+	if dead or sheltered:
+		return
+	_knocked(push, 1.2, 1.3, 3.0)
+	var was: String = KillFeed.cause
+	KillFeed.cause = "knife"
+	take_hit(amount, from)
+	KillFeed.cause = was
+
+## His knife: how far through the stab (-1 not stabbing), and whether it has
+## landed yet (`WalkerArms`).
+var _melee_t := -1.0
+var melee_landed := false
+
+
+## A blast went off at `at`; `k` 1 on top of it, 0 at the edge of its reach.
+func blast_push(at: Vector3, k: float) -> void:
+	if dead or sheltered:
+		return
+	var away: Vector3 = global_position + Vector3(0, 0.9, 0) - at
+	away.y = 0.0
+	away = away.normalized() if away.length() > 0.05 else Vector3(0, 0, 1)
+	_knocked(away, 1.2, 0.5 + 1.0 * k, 2.0 + 6.0 * k)
 
 ## As `Soldier`: the next damage is a round's, and he falls whole from it.
 var _shot_now := false
@@ -1756,6 +1833,9 @@ func take_hit(amount: float, from: Node = null) -> void:
 	if amount > 2.0 and is_inside_tree():
 		Sfx.play_ui(get_tree().current_scene, "hurt", -5.0, randf_range(0.9, 1.1))
 		_recoil += randf_range(0.01, 0.025)
+	if _last_shot and health > 0.0 and _hit_dir != Vector3.ZERO:
+		_knocked(_hit_dir, 1.68 if _last_head else (0.5 if _last_low else 1.2),
+			clampf(amount / 45.0, 0.3, 1.2), 1.2)
 	if health <= 0.0:
 		_go_ragdoll(vel)
 
@@ -1796,7 +1876,12 @@ func _scan() -> void:
 			best = d
 			target_jet = n
 
+## The lift within reach, and what U does there (`Lift.near`).
+var _lift_here: Array = []
+
 func prompt() -> String:
+	if frame == null and not _lift_here.is_empty():
+		return String(_lift_here[2])
 	if frame == null and not near_ladder.is_empty() and _wall < 0:
 		return "U   climb the ladder   (or SPACE while walking into it)"
 	if frame == null and is_instance_valid(_near_drop) and _grab_t < 0.0:

@@ -329,10 +329,35 @@ static func build(g: Dictionary, quiet := false) -> Node3D:
 			{"metal": "Metal", "dark": "Receiver", "furn": "Furniture", "glass": "Glass"}[key]))
 	if g.get("dot", false):
 		# the dot itself: small, bright, and the only lit thing on the weapon
+		# A disc, a little over a millimetre across. It was a box three and a
+		# half millimetres square, which at the quarter of a metre the eye is
+		# from the window is a square twenty pixels across over the target --
+		# where a real dot is a couple of minutes of angle, a point.
 		var dm := MeshKit.begin()
-		MeshKit.box(dm, Vector3(0.0035, 0.0035, 0.001), Vector3(0, float(g["sight"]), -0.05))
+		var dc := Vector3(0, float(g["sight"]), -0.05)
+		var dr := 0.00075
+		var segs := 20
+		for i in segs:
+			var a0: float = TAU * float(i) / segs
+			var a1: float = TAU * float(i + 1) / segs
+			dm.set_normal(Vector3(0, 0, 1))
+			dm.add_vertex(dc)
+			dm.set_normal(Vector3(0, 0, 1))
+			dm.add_vertex(dc + Vector3(cos(a1), sin(a1), 0) * dr)
+			dm.set_normal(Vector3(0, 0, 1))
+			dm.add_vertex(dc + Vector3(cos(a0), sin(a0), 0) * dr)
+			# and the other way round, for whatever material it is drawn with
+			# through the sights (`ScopeView` puts its own on, culling backs)
+			dm.set_normal(Vector3(0, 0, 1))
+			dm.add_vertex(dc)
+			dm.set_normal(Vector3(0, 0, 1))
+			dm.add_vertex(dc + Vector3(cos(a0), sin(a0), 0) * dr)
+			dm.set_normal(Vector3(0, 0, 1))
+			dm.add_vertex(dc + Vector3(cos(a1), sin(a1), 0) * dr)
 		var lit := MeshKit.mat(Color(1.0, 0.1, 0.05), 0.4, 0.0, Color(1.0, 0.12, 0.05))
 		lit.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		# seen from either side: the fan's winding is not the eye's business
+		lit.cull_mode = BaseMaterial3D.CULL_DISABLED
 		root.add_child(MeshKit.mi(MeshKit.finish(dm, lit), "Dot"))
 	if _touched.has(k.at("pump")):
 		var pn := Node3D.new()

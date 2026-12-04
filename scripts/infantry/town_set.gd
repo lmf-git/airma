@@ -44,6 +44,31 @@ func _exit_tree() -> void:
 func _ground(x: float, z: float) -> float:
 	return Sim.height_at(x, z)
 
+## Whether opened buildings get floors above to be gone into: off only to
+## measure what they cost (`--nointeriors`).
+static var interiors_on := true
+
+## The building `p` is inside, with floors above to be gone into, in any
+## town standing: or null.
+static func shell_at(p: Vector3) -> BuildingShell:
+	for t in live:
+		if not is_instance_valid(t) or Vector2(p.x - t.centre.x, p.z - t.centre.y).length() > HALF + 30.0:
+			continue
+		for h in t._hollowed:
+			if h.size() > 6 and is_instance_valid(h[6]):
+				var sh: BuildingShell = h[6]
+				if sh.interior and sh.level_at(p) >= 0:
+					return sh
+	return null
+
+## Every building in this town with floors above to be gone into.
+func interiors() -> Array:
+	var out: Array = []
+	for h in _hollowed:
+		if h.size() > 6 and is_instance_valid(h[6]) and (h[6] as BuildingShell).interior:
+			out.append(h[6])
+	return out
+
 ## A ladder within reach of `p`, in whatever town that is, or nothing.
 static func ladder_at(p: Vector3) -> Array:
 	for t in live:
@@ -80,7 +105,7 @@ const CAR_TONES := {
 var _last_mesh: MeshInstance3D = null
 ## Structure id -> [mesh, kind]: what goes when something heavy drives into it.
 var _breaks: Dictionary = {}
-const UNBREAKABLE := ["container", "bus", "crane", "scaffold"]
+const UNBREAKABLE := ["container", "bus", "crane", "scaffold", "army"]
 ## A prop a blast has gone through is a heap this much of its height, drawn and
 ## solid both: see `Obstacles.set_breakable`.
 const PROP_HEAP := 0.35
@@ -88,7 +113,7 @@ const PROP_HEAP := 0.35
 var _box_mesh: Dictionary = {}
 ## What a round goes through for a third of what its size says: see
 ## `Obstacles.set_light`.
-const LIGHT := ["hedge", "stall", "car", "bus", "small", "fence"]
+const LIGHT := ["hedge", "stall", "car", "bus", "small", "fence", "truck"]
 
 func _solid(at: Vector3, size: Vector3, yaw: float, kind := "") -> void:
 	var id: int = Obstacles.add_box(at, size.x * 0.5, size.y, size.z * 0.5, yaw)
@@ -101,6 +126,27 @@ func _solid(at: Vector3, size: Vector3, yaw: float, kind := "") -> void:
 	if kind != "" and is_instance_valid(_last_mesh):
 		Obstacles.set_breakable(id, PROP_HEAP)
 		_box_mesh[id] = [_last_mesh, kind]
+
+## The battens of a crate `size` across at `c`: up its four corners, round its
+## top and bottom, and a band round its middle, standing a little proud.
+func _battens(st: SurfaceTool, size: Vector3, c: Vector3) -> void:
+	var t := 0.07
+	var h: Vector3 = size * 0.5 + Vector3(0.012, 0.012, 0.012)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			MeshKit.box(st, Vector3(t, size.y + 0.02, t), c + Vector3(sx * (h.x - t * 0.5), 0, sz * (h.z - t * 0.5)))
+	for y in [-h.y + t * 0.5, 0.0, h.y - t * 0.5]:
+		for sz in [-1.0, 1.0]:
+			MeshKit.box(st, Vector3(size.x + 0.024, t, t), c + Vector3(0, y, sz * (h.z - t * 0.5)))
+		for sx in [-1.0, 1.0]:
+			MeshKit.box(st, Vector3(t, t, size.z + 0.024), c + Vector3(sx * (h.x - t * 0.5), y, 0))
+
+## A mesh already made, stood at `at`.
+func _place_mesh(at: Vector3, yaw: float, m: Mesh) -> void:
+	var mi := MeshKit.mi(m, "Prop")
+	add_child(mi)
+	mi.global_transform = Transform3D(Basis(Vector3.UP, yaw), at)
+	_last_mesh = mi
 
 func _mesh(at: Vector3, yaw: float, st: SurfaceTool, mat: Material) -> void:
 	var mi := MeshKit.mi(MeshKit.finish(st, mat), "Prop")
@@ -143,7 +189,7 @@ func _smash(id: int, push: Vector3) -> void:
 	dir = dir.normalized() if dir.length() > 0.1 else Vector3.FORWARD
 	Effects.dust(world, at + Vector3(0, 0.8, 0), 2.2)
 	Sfx.play_at(world, "thump", at, -4.0, randf_range(1.2, 1.6), 300.0)
-	if kind == "car":
+	if kind == "car" or kind == "truck":
 		# flattened where it stands
 		mi.scale = Vector3(1.08, 0.42, 1.05)
 		return
@@ -152,7 +198,7 @@ func _smash(id: int, push: Vector3) -> void:
 			* mi.global_transform.basis, at + Vector3(0, 0.2, 0))
 		return
 	# everything else comes apart
-	var mat: Material = mi.mesh.surface_get_material(0) if mi.mesh != null else null
+	var mat: Material = StreetCars.debris_material(mi.mesh)
 	for k in 6:
 		var st := MeshKit.begin()
 		MeshKit.box(st, Vector3(randf_range(0.3, 0.9), randf_range(0.2, 0.6), randf_range(0.3, 0.9)),
@@ -194,7 +240,7 @@ func undermine(at: Vector3, r: float, reach: float) -> void:
 			if (_breaks[id] as Array)[0] == mi:
 				Obstacles.remove(int(id))
 				_breaks.erase(id)
-		var mat: Material = mi.mesh.surface_get_material(0) if mi.mesh != null else null
+		var mat: Material = StreetCars.debris_material(mi.mesh)
 		var away := Vector3(p.x - at.x, 0.0, p.z - at.z)
 		away = away.normalized() if away.length() > 0.1 else Vector3.FORWARD
 		for k in 3:
@@ -336,7 +382,7 @@ func _masonry() -> Color:
 const DEEP := 0.7
 
 ## The room each kind of prop is given: its own size and space to walk round.
-const NEED := {"car": 3.4, "bus": 6.4, "container": 4.6, "stall": 2.6, "small": 1.6,
+const NEED := {"car": 3.4, "truck": 5.0, "army": 4.4, "bus": 6.4, "container": 4.6, "stall": 2.6, "small": 1.6,
 	"tree": 1.6}
 
 func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
@@ -354,54 +400,63 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 		"barrier":
 			MeshKit.box(st, Vector3(3.2, 0.55 + DEEP, 0.62), Vector3(0, 0.275, 0) + d)
 			MeshKit.box(st, Vector3(3.2, 0.55, 0.30), Vector3(0, 0.80, 0))
-			_mesh(at, yaw, st, MeshKit.mat(Color(0.62, 0.61, 0.58), 0.9, 0.0))
+			_mesh(at, yaw, st, PropSkin.mat(PropSkin.CONCRETE, Color(0.66, 0.65, 0.62), 0.92))
 			_solid(at, Vector3(3.2, 1.08, 0.62), yaw, kind)
 		"sandbags":
 			MeshKit.box(st, Vector3(2.8, DEEP, 0.80), d)
 			for row in 4:
 				var w: float = 2.8 - row * 0.18
 				MeshKit.box(st, Vector3(w, 0.27, 0.80 - row * 0.08), Vector3(0, 0.135 + row * 0.27, 0))
-			_mesh(at, yaw, st, MeshKit.mat(Color(0.60, 0.53, 0.38) if biome == "desert"
-				else Color(0.50, 0.47, 0.36), 1.0, 0.0))
+			_mesh(at, yaw, st, PropSkin.mat(PropSkin.SACKING, Color(0.64, 0.57, 0.42) if biome == "desert"
+				else Color(0.52, 0.49, 0.38), 1.0))
 			_solid(at, Vector3(2.8, 1.08, 0.80), yaw, kind)
 		"crates":
-			MeshKit.box(st, Vector3(1.3, 1.1 + DEEP, 1.3), Vector3(0, 0.55, 0) + d)
-			MeshKit.box(st, Vector3(1.0, 0.8, 1.0), Vector3(0.1, 1.5, -0.05))
-			_mesh(at, yaw, st, MeshKit.mat(Color(0.40, 0.33, 0.22), 0.9, 0.0))
+			# Two crates, one on the other: boards, with the battens round the
+			# corners and across the middle that hold a crate together. Now
+			# and then the army's, painted.
+			var army_box: bool = _rng.randf() < 0.35
+			var frame := MeshKit.begin()
+			var lo_c := Vector3(0, 0.55, 0)
+			var hi_c := Vector3(0.1, 1.5, -0.05)
+			MeshKit.box(st, Vector3(1.3, 1.1 + DEEP, 1.3), lo_c + d)
+			MeshKit.box(st, Vector3(1.0, 0.8, 1.0), hi_c)
+			_battens(frame, Vector3(1.3, 1.1, 1.3), lo_c)
+			_battens(frame, Vector3(1.0, 0.8, 1.0), hi_c)
+			var board: Color = Color(0.30, 0.34, 0.20) if army_box else Color(0.56, 0.44, 0.29)
+			var batten: Color = Color(0.22, 0.25, 0.15) if army_box else Color(0.40, 0.31, 0.20)
+			var cm: ArrayMesh = MeshKit.finish(st, PropSkin.mat(PropSkin.PLANKS, board, 0.9))
+			frame.commit(cm)
+			cm.surface_set_material(1, PropSkin.mat(PropSkin.PLANKS, batten, 0.9, 0.0, 1.7))
+			_place_mesh(at, yaw, cm)
 			_solid(at, Vector3(1.3, 1.9, 1.3), yaw, kind)
 		"car":
-			# The same four wheels everywhere, and a body that says where: a
-			# pickup, a hatchback, a van, a three-box saloon.
-			var style: String = {"usa": "pickup", "iran": "pickup", "uk": "hatch", "france": "van",
-				"russia": "saloon", "china": "saloon"}.get(faction, "saloon")
-			if _rng.randf() < 0.35:
-				style = "saloon"
-			MeshKit.box(st, Vector3(1.85, 0.62, 4.3), Vector3(0, 0.62, 0))
-			var cab_z := 0.25
-			var cab_len := 2.1
-			var cab_h := 0.55
-			match style:
-				"pickup":
-					cab_z = -0.55
-					cab_len = 1.5
-					for sx in [-0.86, 0.86]:
-						MeshKit.box(st, Vector3(0.10, 0.34, 1.9), Vector3(sx, 1.08, 1.15))
-				"hatch":
-					cab_z = 0.45
-					cab_len = 2.7
-				"van":
-					cab_z = 0.35
-					cab_len = 3.3
-					cab_h = 0.95
-			MeshKit.box(st, Vector3(1.65, cab_h, cab_len), Vector3(0, 0.93 + cab_h * 0.5, cab_z))
-			for wx in [-0.85, 0.85]:
-				for wz in [-1.4, 1.4]:
-					MeshKit.box(st, Vector3(0.24, 0.62 + DEEP, 0.62), Vector3(wx, 0.31, wz) + d)
+			# a car of the place: a pickup in America, a hatchback in Britain
+			var style: String = StreetCars.style_for(faction, _rng)
 			var tones: Array = CAR_TONES.get(faction, CAR_TONES["usa"])
-			_mesh(at, yaw, st, MeshKit.mat(tones[_rng.randi() % tones.size()], 0.5, 0.35))
-			_solid(at, Vector3(1.85, 0.94, 4.3), yaw, kind)
-			_solid(at + Basis(Vector3.UP, yaw) * Vector3(0, 0, cab_z),
-				Vector3(1.65, 0.93 + cab_h, cab_len), yaw, kind)
+			var paint: Color = StreetCars.TAXI.get(faction, Color.YELLOW) if style == "taxi" \
+				else tones[_rng.randi() % tones.size()]
+			_place_mesh(at, yaw, StreetCars.car(style, paint, faction))
+			for sb in StreetCars.solids(style):
+				_solid(at + Basis(Vector3.UP, yaw) * (sb[1] as Vector3), sb[0], yaw, kind)
+		"truck":
+			# a delivery lorry, its box a firm's colour
+			var tones: Array = CAR_TONES.get(faction, CAR_TONES["usa"])
+			var boxc: Color = [Color(0.86, 0.86, 0.84), Color(0.80, 0.78, 0.70), Color(0.30, 0.42, 0.62),
+				Color(0.62, 0.20, 0.14)][_rng.randi() % 4]
+			_place_mesh(at, yaw, StreetCars.lorry(tones[_rng.randi() % tones.size()], boxc, faction))
+			for sb in StreetCars.lorry_solids():
+				_solid(at + Basis(Vector3.UP, yaw) * (sb[1] as Vector3), sb[0], yaw, kind)
+		"army":
+			# one of the army's own, left where it stopped
+			var kinds: Array = StreetCars.army_kinds(faction)
+			if kinds.is_empty():
+				return false
+			var am: Array = StreetCars.army(String(kinds[_rng.randi() % kinds.size()]))
+			_place_mesh(at, yaw, am[0])
+			var bb: AABB = am[1]
+			var mid := bb.get_center()
+			_solid(at + Basis(Vector3.UP, yaw) * Vector3(mid.x, 0, mid.z), Vector3(bb.size.x, bb.size.y * 0.8,
+				bb.size.z), yaw, kind)
 		"bus":
 			# what every street fight in a British town has lying across it
 			var tall: float = 4.3 if faction == "uk" else 3.1
@@ -409,7 +464,7 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			for wz in [-3.6, 3.4]:
 				for wx in [-1.1, 1.1]:
 					MeshKit.box(st, Vector3(0.3, 0.95 + DEEP, 0.95), Vector3(wx, 0.47, wz) + d)
-			_mesh(at, yaw, st, MeshKit.mat(Color(0.66, 0.07, 0.06) if faction in ["uk", "china"]
+			_mesh(at, yaw, st, PropSkin.mat(PropSkin.PAINT, Color(0.66, 0.07, 0.06) if faction in ["uk", "china"]
 				else Color(0.80, 0.66, 0.16) if faction == "usa" else Color(0.72, 0.74, 0.76), 0.5, 0.3))
 			var glass := MeshKit.begin()
 			for lvl in (2 if faction == "uk" else 1):
@@ -421,13 +476,15 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			for rib in 9:
 				MeshKit.box(st, Vector3(2.50, 2.5, 0.10), Vector3(0, 1.3, -2.7 + rib * 0.675))
 			var paint := [Color(0.50, 0.20, 0.12), Color(0.14, 0.30, 0.42), Color(0.30, 0.36, 0.24)]
-			_mesh(at, yaw, st, MeshKit.mat(paint[_rng.randi() % paint.size()], 0.7, 0.3))
+			_mesh(at, yaw, st, PropSkin.mat(PropSkin.RIBBED, paint[_rng.randi() % paint.size()], 0.7, 0.3))
 			_solid(at, Vector3(2.44, 2.6, 6.06), yaw, kind)
 		"wall":
 			# the garden wall of wherever this is
 			MeshKit.box(st, Vector3(4.0, 1.25 + DEEP, 0.40), Vector3(0, 0.625, 0) + d)
 			MeshKit.box(st, Vector3(4.1, 0.10, 0.50), Vector3(0, 1.28, 0))
-			_mesh(at, yaw, st, MeshKit.mat(_masonry(), 0.95, 0.0))
+			var laid: int = PropSkin.STONE if faction in ["france", "iran"] or biome == "desert" \
+				else PropSkin.BRICK
+			_mesh(at, yaw, st, PropSkin.mat(laid, _masonry(), 0.95))
 			_solid(at, Vector3(4.0, 1.25, 0.40), yaw, kind)
 		"panel":
 			# precast concrete fencing, by the kilometre
@@ -435,7 +492,7 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 				MeshKit.box(st, Vector3(1.95, 2.4 + DEEP, 0.16), Vector3(-1.0 + seg * 2.0, 1.2, 0) + d)
 			for post in 3:
 				MeshKit.box(st, Vector3(0.22, 2.55 + DEEP, 0.26), Vector3(-2.0 + post * 2.0, 1.27, 0) + d)
-			_mesh(at, yaw, st, MeshKit.mat(Color(0.60, 0.60, 0.58), 0.95, 0.0))
+			_mesh(at, yaw, st, PropSkin.mat(PropSkin.CONCRETE, Color(0.62, 0.62, 0.60), 0.95))
 			_solid(at, Vector3(4.2, 2.4, 0.26), yaw, kind)
 		"fence":
 			# Boards on two rails. It hides a man completely and stops next
@@ -445,11 +502,11 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			for post in 3:
 				MeshKit.box(st, Vector3(0.10, 1.95 + DEEP, 0.10),
 					Vector3(-1.95 + post * 1.95, 0.97, 0.07) + d)
-			_mesh(at, yaw, st, MeshKit.mat(Color(0.42, 0.30, 0.19), 0.95, 0.0))
+			_mesh(at, yaw, st, PropSkin.mat(PropSkin.PLANKS, Color(0.50, 0.37, 0.24), 0.95))
 			_solid(at, Vector3(4.0, 1.85, 0.08), yaw, kind)
 		"hedge":
 			MeshKit.box(st, Vector3(4.0, 1.35 + DEEP, 0.9), Vector3(0, 0.67, 0) + d)
-			_mesh(at, yaw, st, MeshKit.mat(Color(0.16, 0.30, 0.14), 1.0, 0.0))
+			_mesh(at, yaw, st, PropSkin.mat(PropSkin.LEAVES, Color(0.20, 0.36, 0.17), 1.0))
 			_solid(at, Vector3(4.0, 1.35, 0.9), yaw, kind)
 		"stall":
 			# a market stall: a counter to get behind and an awning over it
@@ -457,7 +514,7 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			for px in [-1.25, 1.25]:
 				for pz in [-0.9, 0.9]:
 					MeshKit.box(st, Vector3(0.07, 2.3 + DEEP, 0.07), Vector3(px, 1.15, pz) + d)
-			_mesh(at, yaw, st, MeshKit.mat(Color(0.42, 0.32, 0.20), 0.9, 0.0))
+			_mesh(at, yaw, st, PropSkin.mat(PropSkin.PLANKS, Color(0.50, 0.38, 0.24), 0.9))
 			_solid(at, Vector3(2.6, 0.95, 1.0), yaw, kind)
 			var counter := _last_mesh
 			var aw := MeshKit.begin()
@@ -465,7 +522,7 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			var cloth: Color = {"china": Color(0.70, 0.08, 0.06), "iran": Color(0.16, 0.42, 0.36),
 				"france": Color(0.80, 0.74, 0.60), "russia": Color(0.20, 0.30, 0.52)}.get(
 				faction, Color(0.64, 0.46, 0.18))
-			_mesh(at, yaw, aw, MeshKit.mat(cloth, 0.95, 0.0))
+			_mesh(at, yaw, aw, PropSkin.mat(PropSkin.CLOTH, cloth, 0.95))
 			# the awning goes when the counter does
 			_last_mesh.reparent(counter)
 		"small":
@@ -491,20 +548,23 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 			MeshKit.box(st, size + Vector3(0, DEEP, 0), Vector3(0, size.y * 0.5, 0) + d)
 			if faction == "uk":
 				MeshKit.box(st, Vector3(1.05, 0.12, 1.05), Vector3(0, 2.56, 0))
-			_mesh(at, yaw, st, MeshKit.mat(col, 0.6, 0.2))
+			_mesh(at, yaw, st, PropSkin.mat(PropSkin.PAINT, col, 0.6, 0.2))
 			_solid(at, size, yaw, kind)
 		"stack":
 			# what the climate stacks by the road: firewood, bales, sacks
 			var sz := Vector3(2.2, 1.2, 1.2)
 			var sc := Color(0.72, 0.62, 0.30)             # straw
+			var stuff: int = PropSkin.STRAW
 			if biome == "snow" or biome == "rock":
 				sc = Color(0.36, 0.25, 0.15)              # logs
 				sz = Vector3(3.0, 1.2, 1.1)
+				stuff = PropSkin.BARK
 			elif biome == "desert":
 				sc = Color(0.70, 0.64, 0.52)              # sacks
+				stuff = PropSkin.SACKING
 			MeshKit.box(st, sz + Vector3(0, DEEP, 0), Vector3(0, sz.y * 0.5, 0) + d)
 			MeshKit.box(st, Vector3(sz.x * 0.62, 0.5, sz.z * 0.8), Vector3(0, sz.y + 0.25, 0))
-			_mesh(at, yaw, st, MeshKit.mat(sc, 1.0, 0.0))
+			_mesh(at, yaw, st, PropSkin.mat(stuff, sc, 1.0))
 			_solid(at, sz, yaw, kind)
 		"tree":
 			# a street tree of the right kind; the trunk stops a round. Bark and
@@ -527,8 +587,8 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 				MeshKit.cone(leaf, 1.3, 2.2, 2.6, 3.9, Vector3.ZERO, 8, true)
 				MeshKit.cone(leaf, 2.2, 1.0, 3.9, 6.0, Vector3.ZERO, 8, true)
 				MeshKit.cone(leaf, 1.0, 0.2, 6.0, 6.6, Vector3.ZERO, 8, true)
-			var tm: ArrayMesh = MeshKit.finish(st, MeshKit.mat(Color(0.24, 0.18, 0.13), 0.95, 0.0))
-			var lm: ArrayMesh = MeshKit.finish(leaf, MeshKit.mat(Color(0.20, 0.33, 0.17), 0.9, 0.0))
+			var tm: ArrayMesh = MeshKit.finish(st, PropSkin.mat(PropSkin.BARK, Color(0.30, 0.23, 0.17), 0.95))
+			var lm: ArrayMesh = MeshKit.finish(leaf, PropSkin.mat(PropSkin.LEAVES, Color(0.22, 0.36, 0.18), 0.9))
 			tm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, lm.surface_get_arrays(0))
 			tm.surface_set_material(1, lm.surface_get_material(0))
 			var mi := MeshKit.mi(tm, "Tree")
@@ -603,7 +663,7 @@ static func barrel_blown_remote(set_key: String, idx: int) -> void:
 func _ruin(cx: float, cz: float) -> void:
 	var o := Vector3(cx, _seat(cx, cz, 6.5), cz)
 	if _ruin_mat == null:
-		_ruin_mat = MeshKit.mat(_masonry().lightened(0.08), 0.95, 0.0)
+		_ruin_mat = PropSkin.mat(PropSkin.CONCRETE, _masonry().lightened(0.08), 0.95)
 	var st := MeshKit.begin()
 	var e := 6.0
 	var doors := {"n": -2.0, "s": 2.0, "w": 4.0, "e": -4.0}
@@ -667,7 +727,7 @@ var scenery: Node = null
 ## [structure, how far it was lifted, its ground floor mesh, where it stands,
 ## first of its wall boxes, one past the last]
 var _hollowed: Array = []
-var _wall_mats: Dictionary = {}
+
 var _gone_t := 0.0
 
 func _open_buildings() -> void:
@@ -709,8 +769,18 @@ func _hollow(id: int) -> void:
 	if kind < 0:
 		return
 	Obstacles.lift(id, dy)
-	if not _wall_mats.has(kind):
-		_wall_mats[kind] = MeshKit.panelled(scenery.TOWN_WALLS[kind], 0.92, 0.0, 3.2)
+	# its walls in the style the block was drawn in
+	var sty: Color = scenery.block_style(c) if scenery.has_method("block_style") \
+		else Facade.style_of(c.x, c.z)
+	var wall_mat: Material = Facade.wall_material(sty)
+	# where the stairs go up, and the lift, if this one is to be gone into
+	var crng := RandomNumberGenerator.new()
+	crng.seed = hash(Vector2i(roundi(c.x * 2.0), roundi(c.z * 2.0)))
+	var floors_up: int = roundi((Obstacles.top_of(id) - Obstacles.centre_of(id).y) / STOREY)
+	var plan: Dictionary = {}
+	if floors_up >= 1 and interiors_on:
+		plan = BuildingShell.plan_core(half, mini(floors_up, BuildingShell.INSIDE_FLOORS), crng)
+	var keep_clear: Array = BuildingShell.plan_spans(plan)
 	var o := Vector3(c.x, g_lo, c.z)
 	var top: float = g_hi + STOREY + 0.15 - g_lo      # into the block above
 	var sill: float = g_hi + 1.0 - g_lo
@@ -721,6 +791,9 @@ func _hollow(id: int) -> void:
 	# A partition across the long way, when there is the room for two rooms.
 	var long_x: bool = half.x >= half.y
 	var parted: bool = maxf(half.x, half.y) > 9.0
+	# not through the stairwell
+	if not plan.is_empty() and float(plan["s_b"]) > -0.8:
+		parted = false
 	# Which face is the front: the one looking at the nearest street. The
 	# back and one side get a door as well; the other side has windows only.
 	var to_street := Vector3.ZERO
@@ -752,6 +825,12 @@ func _hollow(id: int) -> void:
 		var n_l := Vector3(0, 0, sgn) if along_x else Vector3(sgn, 0, 0)
 		var a_l := Vector3(1, 0, 0) if along_x else Vector3(0, 0, 1)
 		var cuts: Array = []            # [where along it, half width, sill]
+		# the stretches of this face the stairs and the lift stand against
+		var held: Array = []
+		if not plan.is_empty() and along_x == bool(plan["along_x"]):
+			for sp in keep_clear:
+				if absf(float(sp[0]) - sgn) < 0.1:
+					held.append([float(sp[1]), float(sp[2])])
 		if order.has(f):
 			# a door, somewhere along it that nothing is standing in front of
 			var tries: Array = [0.0, run * 0.45, -run * 0.45, run * 0.25, -run * 0.25]
@@ -764,6 +843,9 @@ func _hollow(id: int) -> void:
 				var u: float = clampf((bs.inverse() * w2).dot(a_l),
 					-run + DOOR_W * 0.5 + 1.0, run - DOOR_W * 0.5 - 1.0)
 				var clear := true
+				for hs in held:
+					if u + DOOR_W * 0.5 > float(hs[0]) and u - DOOR_W * 0.5 < float(hs[1]):
+						clear = false
 				for step in [0.9, 1.9]:
 					var p: Vector3 = o + bs * (a_l * u + n_l * (off + float(step)))
 					p.y = _ground(p.x, p.z) + 0.3
@@ -787,6 +869,9 @@ func _hollow(id: int) -> void:
 			# of it, half of it looking into each room
 			if parted and along_x == long_x and absf(wu) < 0.8 + PARTITION_T + 0.6:
 				room = false
+			for hs in held:
+				if wu + 0.8 > float(hs[0]) and wu - 0.8 < float(hs[1]):
+					room = false
 			if room and absf(wu) < run - 1.8:
 				cuts.append([wu, 0.8, sill])
 		cuts.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
@@ -811,7 +896,7 @@ func _hollow(id: int) -> void:
 		_storey_wall(st, o, bs, p_a, Vector3.ZERO, -p_run, gap - DOOR_W * 0.5, 0.0, lintel, PARTITION_T)
 		_storey_wall(st, o, bs, p_a, Vector3.ZERO, gap + DOOR_W * 0.5, p_run, 0.0, lintel, PARTITION_T)
 		_storey_wall(st, o, bs, p_a, Vector3.ZERO, -p_run, p_run, lintel, top, PARTITION_T)
-	var mi := MeshKit.mi(MeshKit.finish(st, _wall_mats[kind]), "GroundFloor")
+	var mi := MeshKit.mi(MeshKit.finish(st, wall_mat), "GroundFloor")
 	add_child(mi)
 	mi.global_transform = Transform3D(bs, o)
 	for pn in panes_here:
@@ -819,8 +904,19 @@ func _hollow(id: int) -> void:
 	var shell := BuildingShell.new()
 	shell.name = "Shell"
 	add_child(shell)
-	shell.setup(self, id, c, Transform3D(bs, o), half, _wall_mats[kind], mi, _parts_rec)
+	shell.style = sty
+	shell.setup(self, id, c, Transform3D(bs, o), half, wall_mat, mi, _parts_rec, plan)
 	_parts_rec = null
+	# the floors above, to be gone into: stairs, rooms, windows, a lift
+	if not plan.is_empty():
+		var t0: int = Time.get_ticks_usec()
+		shell.build_interior()
+		var spent: int = Time.get_ticks_usec() - t0
+		stats["interior_us"] = int(stats.get("interior_us", 0)) + spent
+		stats["interior_worst_us"] = maxi(int(stats.get("interior_worst_us", 0)), spent)
+		stats["stairs"] = int(stats.get("stairs", 0)) + 1
+		if plan.has("shaft"):
+			stats["lifts"] = int(stats.get("lifts", 0)) + 1
 	_hollowed.append([id, dy, mi, c, first, _boxes.size(), shell])
 	stats["interiors"] = int(stats.get("interiors", 0)) + 1
 	stats["doors"] = int(stats.get("doors", 0)) + doors
@@ -852,6 +948,14 @@ func _pane(floor_mi: Node3D, o: Vector3, bs: Basis, u: float, hw: float, sill: f
 	mi.position = mid_l
 	var n_w: Vector3 = (bs * (Vector3(0, 0, 1) if is_x else Vector3(1, 0, 0))).normalized()
 	panes.append([mi, o + bs * mid_l, n_w, (bs * along).normalized(), hw, hh])
+
+## The glass the windows are glazed with.
+static func glass_material() -> StandardMaterial3D:
+	if _glass_mat == null:
+		_glass_mat = MeshKit.mat(Color(0.55, 0.68, 0.74, 0.32), 0.05, 0.6)
+		_glass_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_glass_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return _glass_mat
 
 ## A round from `a` to `b`: any pane it goes through breaks.
 static func glass_hit(a: Vector3, b: Vector3) -> void:
@@ -951,6 +1055,10 @@ func _process(delta: float) -> void:
 		if is_instance_valid(h[2]):
 			(h[2] as Node).queue_free()
 		if h.size() > 6 and is_instance_valid(h[6]):
+			(h[6] as BuildingShell)._break_core()
+			# what came to rest on the tops of its ground floor's walls
+			# comes down with them
+			Effects.wake_debris((h[6] as BuildingShell).frame, (h[6] as BuildingShell).half, -1.0)
 			for bid in (h[6] as BuildingShell).boxes():
 				Obstacles.remove(int(bid))
 			(h[6] as Node).queue_free()
@@ -988,7 +1096,7 @@ func _fall_with_buildings() -> void:
 		if is_instance_valid(sc[7]) and not (sc[7] as Node).has_meta("flat"):
 			# the net comes down in a few torn sheets
 			var nmi: MeshInstance3D = sc[7]
-			var nmat: Material = nmi.mesh.surface_get_material(0) if nmi.mesh != null else null
+			var nmat: Material = StreetCars.debris_material(nmi.mesh)
 			var run: float = sc[2]
 			var axis: Vector3 = sc[1]
 			for k3 in 4:
@@ -1053,7 +1161,7 @@ func _fall_props() -> void:
 ## side standing in the street.
 func _take_apart(mi: MeshInstance3D, parts: Array, out: Vector3, cut: float, world: Node,
 		throw: float, keep := 1.0) -> void:
-	var mat: Material = mi.mesh.surface_get_material(0) if mi.mesh != null else null
+	var mat: Material = StreetCars.debris_material(mi.mesh)
 	var xf: Transform3D = mi.global_transform
 	var base_y: float = xf.origin.y
 	for pr in parts:
@@ -1213,7 +1321,7 @@ func _fall_crane(world: Node) -> void:
 func _crane(cx: float, cz: float) -> void:
 	var o := Vector3(cx, _seat(cx, cz, 3.0), cz)
 	var h := 30.0
-	var yellow := MeshKit.mat(Color(0.86, 0.66, 0.10), 0.6, 0.3)
+	var yellow := PropSkin.mat(PropSkin.PAINT, Color(0.86, 0.66, 0.10), 0.6, 0.3)
 	var st := MeshKit.begin()
 	# what it comes apart into, [size, middle]: the mast and the jib
 	var mast: Array = []
@@ -1269,7 +1377,7 @@ func _crane(cx: float, cz: float) -> void:
 	mi.global_position = o
 	var cw := MeshKit.begin()
 	MeshKit.box(cw, Vector3(2.4, 2.2, 2.4), -along * (back - 1.6) + Vector3(0, h - 2.0, 0))
-	var cm := MeshKit.mi(MeshKit.finish(cw, MeshKit.mat(Color(0.55, 0.55, 0.53), 0.95, 0.0)), "Weight")
+	var cm := MeshKit.mi(MeshKit.finish(cw, PropSkin.mat(PropSkin.CONCRETE, Color(0.58, 0.58, 0.56), 0.95)), "Weight")
 	add_child(cm)
 	cm.global_position = o
 	# Breakable now, as the rest of the street is: the field brings it down
@@ -1338,7 +1446,7 @@ func _ladder(id: int, toward: Vector3, shift := 0.0) -> void:
 	while ry < h + 0.4:
 		MeshKit.box(st, Vector3(0.48, 0.035, 0.035), Vector3(0, ry, 0.10))
 		ry += Pilot.RUNG
-	var mi := MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.62, 0.63, 0.66), 0.4, 0.7)), "Ladder")
+	var mi := MeshKit.mi(MeshKit.finish(st, PropSkin.mat(PropSkin.PAINT, Color(0.62, 0.63, 0.66), 0.4, 0.7)), "Ladder")
 	add_child(mi)
 	mi.global_transform = Transform3D(Basis(Vector3.UP, yaw), foot)
 	ladders.append([foot, n, id, top, mi])
@@ -1382,7 +1490,7 @@ func _scaffold(lot: Vector2) -> void:
 		MeshKit.box(st, dsz, Vector3(0, deck, 0))
 		parts.append([dsz, Vector3(0, deck, 0)])
 		deck += 2.3
-	var fm := MeshKit.mi(MeshKit.finish(st, MeshKit.mat(Color(0.55, 0.56, 0.58), 0.5, 0.6)), "Scaffold")
+	var fm := MeshKit.mi(MeshKit.finish(st, PropSkin.mat(PropSkin.PAINT, Color(0.55, 0.56, 0.58), 0.5, 0.6)), "Scaffold")
 	add_child(fm)
 	fm.global_position = mid
 	var net := MeshKit.begin()
@@ -1566,8 +1674,8 @@ func _build(at: Vector2, of_site: Dictionary) -> void:
 	# What the streets of this town have in them. Cars at the kerb, the odd
 	# one abandoned in the carriageway, a bus across a junction, stalls and
 	# street trees along the pavement, and garden walls of the local stone.
-	var kerb: Array = ["car", "car", "car", "tree", "tree", "small", "stack"]
-	var road: Array = ["car", "car", "wall", "stack"]
+	var kerb: Array = ["car", "car", "car", "car", "truck", "tree", "tree", "small", "stack"]
+	var road: Array = ["car", "car", "army", "truck", "wall", "stack"]
 	match faction:
 		"uk":
 			kerb.append_array(["hedge", "hedge", "small"])

@@ -838,10 +838,34 @@ class Drop extends Node3D:
 	func label() -> String:
 		return String(Firearm.spec(kit)["name"])
 
+	## Falling, metres a second: what it lies on can go from under it -- a
+	## crater dug, a floor come down -- and it went on lying in the air.
+	var _fall := 0.0
+	var _look_t := 0.0
+
 	func _process(delta: float) -> void:
 		life -= delta
 		if life <= 0.0:
 			queue_free()
+			return
+		_look_t -= delta
+		if _fall == 0.0 and _look_t > 0.0:
+			return
+		_look_t = 0.4
+		var p := global_position
+		var floor_y: float = Firearm.floor_for(p)
+		if p.y <= floor_y + 0.02:
+			_fall = 0.0
+			if p.y < floor_y - 0.02:
+				global_position.y = floor_y
+			return
+		_fall = minf(_fall + 9.8 * delta, 40.0)
+		global_position.y = maxf(p.y - _fall * delta, floor_y)
+
+## What something lying at `p` comes to rest on: the ground, as dug, or a
+## floor, a heap or a deck under it -- never the height it was let go at.
+static func floor_for(p: Vector3) -> float:
+	return maxf(Sim.height_at(p.x, p.z), Obstacles.floor_under(p.x, p.z, p.y + 0.3))
 
 static func drop(world: Node, kit_id: String, rounds: int, at: Vector3) -> void:
 	if world == null or not world.is_inside_tree():
@@ -850,7 +874,9 @@ static func drop(world: Node, kit_id: String, rounds: int, at: Vector3) -> void:
 	d.kit = kit_id
 	d.rounds = rounds
 	world.add_child(d)
-	d.global_position = Vector3(at.x, maxf(Sim.height_at(at.x, at.z), at.y), at.z)
+	# where it comes to rest, not where the man was: killed in a blast he is
+	# still standing on the ground or the floor it has just taken away
+	d.global_position = Vector3(at.x, Firearm.floor_for(at), at.z)
 
 ## The same question for a man lying down: a low capsule along the way he is
 ## facing, with the head at the front of it.

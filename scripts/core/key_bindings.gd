@@ -102,6 +102,11 @@ func install() -> void:
 	_add(&"grenade",      [_key(KEY_G)])
 	# X is the wheel brakes in a cockpit
 	_add(&"flashbang",    [_key(KEY_X)])
+	# the knife: T cycles targets in a cockpit and does nothing on foot. It
+	# was B, which on foot is also the binoculars (`bay`): every press put
+	# them up and, a frame later, the swing took them down again, and all
+	# that came of it was the swish.
+	_add(&"melee",        [_key(KEY_T), _mb(MOUSE_BUTTON_MIDDLE)])
 	# and F is the flaps
 	_add(&"pickup",       [_key(KEY_F)])
 	# Z is the look-behind in a cockpit

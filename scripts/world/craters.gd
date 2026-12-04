@@ -525,7 +525,8 @@ func _build(i: int, depth: int, _eye: Vector3) -> void:
 	var flat: bool = not Sim.globe
 	for k in pts.size():
 		var p: Vector2 = pts[k]
-		var y: float = base[k] + dip(p.x, p.y)
+		var sunk: float = dip(p.x, p.y)
+		var y: float = base[k] + sunk
 		if flat:
 			y += Sim.planet_drop(p.x, p.y)
 		verts[k] = Vector3(p.x - at.x, y, p.y - at.z)
@@ -533,7 +534,12 @@ func _build(i: int, depth: int, _eye: Vector3) -> void:
 		var s: float = Vector2(p.x - at.x, p.y - at.z).length() / r
 		# red: how much of it is turned earth; green: how near the middle,
 		# where it went off and the earth is blackened
-		cols[k] = Color(1.0 - smoothstep(0.85, 1.0 + LIP * 0.9, s), 1.0 - s, 0.0, 1.0)
+		# ...and anywhere the ground has been dug, by this crater or any other
+		# that overlaps it: from its own middle alone, the edge of one patch
+		# lying across the next crater's bowl painted the road back into it
+		var turned: float = maxf(1.0 - smoothstep(0.85, 1.0 + LIP * 0.9, s),
+			smoothstep(0.08, 0.5, -sunk))
+		cols[k] = Color(turned, 1.0 - s, 0.0, 1.0)
 	var idx := PackedInt32Array()
 	for j in ns:
 		idx.append_array([0, 1 + (j + 1) % ns, 1 + j])

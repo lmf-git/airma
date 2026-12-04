@@ -624,6 +624,44 @@ func path(from: Vector3, to: Vector3) -> PackedVector2Array:
 		pts.remove_at(0)
 	return pts
 
+## The way to `to`, which is inside building `sh`: on the grid to the free
+## cell inside the building nearest it with a clear walk to it, and then to
+## it. `path` takes a point to the nearest free cell, and from a point inside
+## against a wall that was as often the street the other side of it.
+func path_inside(from: Vector3, to: Vector3, sh: BuildingShell) -> PackedVector2Array:
+	var c := _cell(to)
+	var inv: Transform3D = sh.frame.affine_inverse()
+	var best := Vector2i(-1, -1)
+	var bd := 1e9
+	for dj in range(-3, 4):
+		for di in range(-3, 4):
+			var q := c + Vector2i(di, dj)
+			if not _nav.is_in_boundsv(q) or _nav.is_point_solid(q):
+				continue
+			var w: Vector3 = _cell_pos(q)
+			var lp: Vector3 = inv * Vector3(w.x, sh.frame.origin.y, w.z)
+			if absf(lp.x) > sh.half.x - 0.6 or absf(lp.z) > sh.half.y - 0.6:
+				continue
+			var dd: float = Vector2(w.x - to.x, w.z - to.z).length()
+			if dd >= bd or not _walk_clear(Vector3(w.x, to.y, w.z), to):
+				continue
+			bd = dd
+			best = q
+	if best.x < 0:
+		return path(from, to)
+	var pts: PackedVector2Array = path(from, _cell_pos(best))
+	pts.append(Vector2(to.x, to.z))
+	return pts
+
+## Can a man walk straight from `a` to `b` on the one floor?
+static func _walk_clear(a: Vector3, b: Vector3) -> bool:
+	var n: int = maxi(1, ceili(Vector2(b.x - a.x, b.z - a.z).length() / 0.3))
+	for i in range(1, n + 1):
+		var p: Vector3 = a.lerp(b, float(i) / float(n))
+		if Obstacles.blocks(Vector3(p.x, b.y + 0.05, p.z), 0.34) >= 0:
+			return false
+	return true
+
 ## Somewhere close that the threat -- and each of `others`, eye positions of
 ## the other men who have a line on him -- cannot put a round into, even
 ## kneeling. See `covered_from`.
@@ -1176,6 +1214,9 @@ func heard(at: Vector3, by_team: int, radius := 75.0) -> void:
 
 ## Where a man with nothing to shoot at should go: wherever his fire team has
 ## been sent, and near the others in it rather than on top of them.
+## The share of the time a man sent somewhere goes up to a window over it.
+const PERCH_SHARE := 0.3
+
 func objective_for(s: Soldier) -> Vector3:
 	if scripted:
 		var sp: Vector3 = _scripted_goal(s)
@@ -1195,6 +1236,11 @@ func objective_for(s: Soldier) -> Vector3:
 		if near != Vector3.INF:
 			return near
 	var goal: Vector3 = _team_goal(s.team, ft)
+	# some of a side up at the windows over where it is fighting
+	if _rng.randf() < PERCH_SHARE:
+		var perch: Vector3 = perch_near(goal)
+		if perch != Vector3.INF:
+			return perch
 	var spot: Vector3 = _free_near(goal
 		+ Vector3(_rng.randf_range(-6, 6), 0, _rng.randf_range(-6, 6)))
 	return spot if spot != Vector3.INF else goal
@@ -1300,13 +1346,38 @@ func indoors(p: Vector3) -> bool:
 		if Obstacles.gone(id):
 			continue
 		var c: Vector3 = h[3]
-		var half: Vector2 = Obstacles.half_of(id)
+		var half: Vector2 = _hall_half(h)
 		if Vector2(p.x - c.x, p.z - c.z).length() > half.length():
 			continue
 		var l: Vector3 = Basis(Vector3.UP, Obstacles.yaw_of(id)).inverse() * (p - c)
 		if absf(l.x) < half.x and absf(l.z) < half.y:
 			return true
 	return false
+
+## How big a building opened up is: its shell's, since the block's own box
+## may have been cut down to the first tile of its first floor.
+static func _hall_half(h: Array) -> Vector2:
+	if h.size() > 6 and is_instance_valid(h[6]):
+		return (h[6] as BuildingShell).half
+	return Obstacles.half_of(int(h[0]))
+
+## A window on an upper floor of a building near `near`, to fight from: one
+## of the nearest few with floors to be gone into. INF if none.
+func perch_near(near: Vector3, within := 70.0) -> Vector3:
+	if not is_instance_valid(dressing):
+		return Vector3.INF
+	var halls: Array = []
+	for sh in dressing.interiors():
+		var o: Vector3 = (sh as BuildingShell).frame.origin
+		var d: float = Vector2(o.x - near.x, o.z - near.z).length()
+		if d < within:
+			halls.append([d, sh])
+	if halls.is_empty():
+		return Vector3.INF
+	halls.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) < float(b[0]))
+	var pick: Array = halls[_rng.randi() % mini(3, halls.size())]
+	var w: Array = (pick[1] as BuildingShell).window_spot(_rng)
+	return Vector3.INF if w.is_empty() else (w[0] as Vector3)
 
 ## Somewhere a man can stand inside a building still standing, the nearest to
 ## `near` there is: on the floor, in the open part of a room. INF if none.
@@ -1319,12 +1390,12 @@ func indoor_spot(near: Vector3) -> Vector3:
 		if Obstacles.gone(id):
 			continue
 		var c: Vector3 = h[3]
-		halls.append([Vector2(c.x - near.x, c.z - near.z).length(), id, c])
+		halls.append([Vector2(c.x - near.x, c.z - near.z).length(), id, c, _hall_half(h)])
 	halls.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) < float(b[0]))
 	for h in halls.slice(0, 4):
 		var id: int = h[1]
 		var c: Vector3 = h[2]
-		var half: Vector2 = Obstacles.half_of(id)
+		var half: Vector2 = h[3]
 		var bs := Basis(Vector3.UP, Obstacles.yaw_of(id))
 		for k in 8:
 			var lp := Vector3(_rng.randf_range(-half.x + 1.4, half.x - 1.4), 0.0,

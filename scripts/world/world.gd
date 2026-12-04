@@ -310,6 +310,10 @@ func _ready() -> void:
 	craters.name = "Craters"
 	craters.terrain = terrain
 	add_child(craters)
+	# the near country, thick: see `Undergrowth`
+	var undergrowth := Undergrowth.new()
+	undergrowth.name = "Undergrowth"
+	add_child(undergrowth)
 	# routes across the whole map, for everything the AI moves: see `Nav`
 	var nav := Nav.new()
 	nav.name = "Nav"
@@ -708,9 +712,20 @@ func _environment() -> void:
 	sun.light_energy = 1.18
 	sun.light_color = Color(1.0, 0.96, 0.9)
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 2600.0
+	sun.directional_shadow_max_distance = SHADOW_FAR
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_blend_splits = true
+	# The near split was a tenth of the range, 260 m of ground in a quarter of
+	# the atlas: texels a decimetre and more across, which crawled and shook
+	# as the view moved, and the bias that has to grow with them (Godot's
+	# 0.1 and 2.0) stood every building and car off its own shadow -- a gap of
+	# daylight under each. Short near splits and a small bias.
+	sun.directional_shadow_split_1 = 0.025
+	sun.directional_shadow_split_2 = 0.08
+	sun.directional_shadow_split_3 = 0.28
+	sun.shadow_bias = 0.03
+	sun.shadow_normal_bias = 0.6
+	sun.directional_shadow_pancake_size = 30.0
 	add_child(sun)
 	_sun = sun
 
@@ -797,6 +812,31 @@ func _set_preview(id: String) -> void:
 		g.visible = false
 	var scale_fix: float = 15.0 / maxf(JetSpec.get_spec(id)["span"], 8.0)
 	preview.scale = Vector3.ONE * scale_fix
+
+## How far the sun's shadows reach: on the ground a man needs them on what is
+## round him, in a few hundred metres, and the splits are then that much finer;
+## from the air the whole view. Changed only past a margin either way, since
+## every change moves the splits and the shadows jump with them.
+const SHADOW_FAR := 2600.0
+const SHADOW_NEAR := 900.0
+
+func _shadow_reach() -> void:
+	var vc: Camera3D = get_viewport().get_camera_3d()
+	if vc == null or not is_instance_valid(_sun):
+		return
+	var p: Vector3 = vc.global_position
+	var agl: float = p.y - Sim.height_at(p.x, p.z)
+	var want: float = _sun.directional_shadow_max_distance
+	if agl < 120.0:
+		want = SHADOW_NEAR
+	elif agl > 220.0:
+		want = SHADOW_FAR
+	if want != _sun.directional_shadow_max_distance:
+		_sun.directional_shadow_max_distance = want
+	# and the stars drawn a pixel across, as the view's pixels are
+	if weather != null and is_instance_valid(weather) and weather._psm != null:
+		var vh: float = maxf(vc.get_viewport().get_visible_rect().size.y, 1.0)
+		weather._psm.set_shader_parameter("star_px", deg_to_rad(vc.fov) / vh)
 
 func _process(delta: float) -> void:
 	# Where the planet is in its year. Pushed to everything that colours ground
@@ -1057,6 +1097,7 @@ func _tick_world(delta: float) -> void:
 		# The same for the cloud: its mesh is only which pixels get to ask.
 		if is_instance_valid(clouds):
 			clouds.follow(get_viewport().get_camera_3d())
+		_shadow_reach()
 	# and the air and the cloud put away for the satellite view's clear air
 	# (only when it changes: the planet tests hide them themselves)
 	var clear: bool = SatView.clear_air and is_instance_valid(sat_view) and sat_view.active()

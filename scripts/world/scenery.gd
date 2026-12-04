@@ -608,6 +608,8 @@ func _furn_index() -> void:
 ## it -- not knocked over, gone -- and none of them is put back, because none
 ## of them is ever built again.
 func bury(at_in: Vector3, reach: float) -> int:
+	if Undergrowth.current != null:
+		Undergrowth.current.bury(at_in, reach)
 	var at: Vector3 = Sim.world_to_boot(at_in)
 	var n := 0
 	var gone_xf := func(t: Transform3D) -> Transform3D:
@@ -864,6 +866,11 @@ func _process(_delta: float) -> void:
 		var rid: int = Obstacles.rubble_of(int(h[2])) if int(h[2]) >= 0 else -1
 		if Craters.dip(hx.x, hx.z) < -Craters.GONE_WITH_IT \
 				or (rid >= 0 and Obstacles.gone(rid)):
+			# and its solid heap with it, every tier: left in the field with
+			# nothing drawn on it, it was a wall you could not see in the
+			# bottom of the crater
+			if int(h[2]) >= 0:
+				Obstacles.clear_rubble(int(h[2]))
 			continue
 		var heap := Rubble.new()
 		heap.setup(h[0], h[1], int(h[2]))
@@ -1011,6 +1018,10 @@ func _town_build(buckets: Array) -> void:
 		SceneryMeshes.block_mesh(1.0, 1.0, 1.0, Color(0.22, 0.23, 0.25), Color(0.58, 0.59, 0.60)),
 		SceneryMeshes.block_mesh(1.0, 1.0, 1.0, Color(0.29, 0.24, 0.21), Color(0.64, 0.58, 0.51)),
 	]
+	# the walls drawn with windows on every storey, each building in a style
+	# of its own (`Facade`); the roofs keep their kind's colour
+	for m in kinds:
+		(m as ArrayMesh).surface_set_material(0, Facade.block_material())
 	for i in 3:
 		var lot: Array = buckets[i]
 		# the walls' footprint: the roof slab overhangs them
@@ -1018,9 +1029,28 @@ func _town_build(buckets: Array) -> void:
 			AABB(Vector3(-0.5, 0.0, -0.5), Vector3(1.0, 1.0, 1.0)))
 		if not lot.is_empty():
 			_breakable[_breakable.size() - 1]["town_kind"] = i
+			_style_batch(_breakable[_breakable.size() - 1]["mmi"], lot)
 		town_xforms.append_array(lot)
 		_stats["buildings"] = int(_stats.get("buildings", 0)) + lot.size()
 		_foundations(lot)
+
+## Give each block in a town batch its style (`Facade.style_of`), in the
+## instance's custom data. A batch is built without custom data, and it cannot
+## be switched on with instances in it: the batch is laid out again.
+func _style_batch(mmi: MultiMeshInstance3D, lot: Array) -> void:
+	if not is_instance_valid(mmi) or mmi.multimesh == null:
+		return
+	var old: MultiMesh = mmi.multimesh
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_custom_data = true
+	mm.mesh = old.mesh
+	mm.instance_count = lot.size()
+	for i in lot.size():
+		var t: Transform3D = lot[i]
+		mm.set_instance_transform(i, t)
+		mm.set_instance_custom_data(i, Facade.style_of(t.origin.x, t.origin.z))
+	mmi.multimesh = mm
 
 ## A concrete foundation under every town block that the ground falls away
 ## from. A block is set down by the ground at its middle; on a slope, or beside
@@ -1123,6 +1153,19 @@ func hide_block(at: Vector3) -> void:
 	_redraw(found[0]["mmi"], found[1],
 		Transform3D(t.basis.scaled(Vector3.ONE * 0.001), t.origin - Vector3(0, 60.0, 0)))
 
+## The style the block at `at` is drawn in (`Facade`): what the walls built
+## in its place are drawn in too.
+func block_style(at: Vector3) -> Color:
+	var found := _block_at(at)
+	if found.is_empty():
+		var q: Vector3 = Sim.world_to_boot(at)
+		return Facade.style_of(q.x, q.z)
+	var mm: MultiMesh = (found[0]["mmi"] as MultiMeshInstance3D).multimesh
+	if mm.use_custom_data:
+		return mm.get_instance_custom_data(found[1])
+	var o: Vector3 = ((found[0]["xforms"] as Array)[found[1]] as Transform3D).origin
+	return Facade.style_of(o.x, o.z)
+
 ## ...and stand it back on the ground.
 func lower_block(at: Vector3) -> void:
 	var found := _block_at(at)
@@ -1145,14 +1188,22 @@ func _military(centre: Vector3) -> void:
 	var revet := SceneryMeshes.revetment_mesh()
 	var hx := []
 	var rx := []
+	# The depot is where the game modes and the missions say it is; the
+	# hangars are put within it where the road into it is not. Laid on a
+	# fixed grid from the middle, three of them stood across the carriageway.
+	var shift := _hangars_clear(centre)
 	for i in 6:
-		var px: float = centre.x + (i % 3) * 70.0
-		var pz: float = centre.z + floorf(float(i) / 3.0) * 90.0
+		var px: float = centre.x + shift.x + (i % 3) * 70.0
+		var pz: float = centre.z + shift.y + floorf(float(i) / 3.0) * 90.0
 		hx.append(Transform3D(Basis(Vector3.UP, PI * 0.5), Vector3(px, Sim.height_at(px, pz), pz)))
 	for i in 8:
 		var bearing := TAU * float(i) / 8.0
 		var px: float = centre.x + cos(bearing) * 250.0
 		var pz: float = centre.z + sin(bearing) * 250.0
+		# a revetment on the road is left out rather than moved: the ring is
+		# a ring
+		if not Sim.clear_of_roads(px, pz, 16.0):
+			continue
 		rx.append(Transform3D(Basis(Vector3.UP, -bearing),
 			Vector3(px, Sim.height_at(px, pz), pz)))
 	_scatter(hangar, hx, "Hangars", true)
@@ -1160,6 +1211,24 @@ func _military(centre: Vector3) -> void:
 	# They stand on the ground itself. A flat grey sheet was laid under them
 	# all at the height of the middle, which over rolling ground floated
 	# above it in one place and was buried in another.
+
+## How far to move the depot's hangar block off where it would be so none of
+## them is on a road: the nearest such shift within two hundred metres.
+func _hangars_clear(centre: Vector3) -> Vector2:
+	for ring in range(0, 8):
+		for k in (1 if ring == 0 else 16):
+			var a: float = TAU * float(k) / 16.0
+			var off := Vector2(cos(a), sin(a)) * float(ring) * 30.0
+			var ok := true
+			for i in 6:
+				var q := Vector2(centre.x + off.x + (i % 3) * 70.0,
+					centre.z + off.y + floorf(float(i) / 3.0) * 90.0)
+				if not Sim.clear_of_roads(q.x, q.y, 20.0):
+					ok = false
+					break
+			if ok:
+				return off
+	return Vector2.ZERO
 
 # ---------------------------------------------------------------- landscape
 func _farms() -> void:
@@ -1241,6 +1310,7 @@ var _scat_pts := PackedVector2Array()
 var _scat_h := PackedFloat32Array()
 var _scat_slope := PackedFloat32Array()
 var _scat_surf := PackedFloat32Array()
+var _scat_road := PackedFloat32Array()
 
 ## The clump field. Built once and read from the workers, which is safe because
 ## nothing writes it after setup.
@@ -1261,6 +1331,9 @@ var _scat_out: Array = []
 func _scatter_nature() -> void:
 	var meshes := {"tree": SceneryMeshes.tree_mesh(), "pine": SceneryMeshes.pine_mesh(), "rock": SceneryMeshes.rock_mesh(),
 		"bush": SceneryMeshes.bush_mesh()}
+	for kind_f in meshes:
+		var far_f: float = SCAT_RANGE.get(kind_f, 3000.0)
+		MeshKit.fade_out(meshes[kind_f], far_f * 0.75, far_f)
 	var cells := {}
 	var cached: Variant = WorldBake.get_baked("scatter")
 	if cached is Dictionary and not (cached as Dictionary).is_empty():
@@ -1292,6 +1365,10 @@ func _scatter_nature() -> void:
 		# apiece and was the last thing the workers were crossing the boundary
 		# for
 		_scat_surf = Sim.native.surfaces_at(_scat_pts, Terrain.BASE_CELL)
+		# and how far each is from a road, everywhere: this was asked only
+		# within six kilometres of home, and every highway past that had
+		# trees standing in it
+		_scat_road = Sim.roads.road_distances(_scat_pts)
 		# read by every worker, so built here first
 		Sim.roads.index_bridges()
 		_scat_out = []
@@ -1322,9 +1399,12 @@ func _scatter_nature() -> void:
 		mmi.multimesh = mm
 		_nature_xf[mmi] = list
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mmi.visibility_range_end = SCAT_RANGE.get(kind, 3000.0)
-		mmi.visibility_range_end_margin = float(SCAT_RANGE.get(kind, 3000.0)) * 0.15
-		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		# Each thing fades by itself over the last of its range (the mesh's
+		# materials, `MeshKit.fade_out`). A cell is twenty-two hundred metres
+		# across, and faded as a whole it came in as a whole: a block of
+		# country filling with trees at once. It is drawn until the furthest
+		# of it could still show.
+		mmi.visibility_range_end = float(SCAT_RANGE.get(kind, 3000.0)) + SCAT_CELL * 0.75
 		add_child(mmi)
 		_stats[kind] = int(_stats.get(kind, 0)) + list.size()
 		_stats["scatter_cells"] = int(_stats.get("scatter_cells", 0)) + 1
@@ -1360,7 +1440,8 @@ func _scat_slice(t: int) -> void:
 		# answers, so the drop is under the interpolation rather than taken off
 		# after it.
 		y = _scat_surf[base + i]
-		if absf(x) < 6000.0 and Sim.roads.road_distance(x, z) < 15.0:
+		# the carriageway and kerbs, before the crown is known
+		if _scat_road[base + i] < 13.0:
 			continue
 		var slope: float = _scat_slope[base + i]
 		if slope < 0.55:
@@ -1378,6 +1459,9 @@ func _scat_slice(t: int) -> void:
 		var kind: String = options[rng.randi() % options.size()]
 		var sc := rng.randf_range(0.7, 1.7)
 		var sy: float = sc * rng.randf_range(0.8, 1.35)
+		# ...and with its crown off the road as well
+		if _scat_road[base + i] < 13.0 + float(SCAT_CROWN.get(kind, 2.0)) * sc * 0.8:
+			continue
 		# Clear of the road bridges: off the ramps, and under a deck only
 		# where the deck is well over the top of it -- a valley viaduct, not
 		# the low end of a town flyover.
@@ -2300,6 +2384,8 @@ func _comms_masts() -> void:
 		var y := Sim.height_at(q.x, q.y)
 		if y < Sim.sea_at(q.x, q.y) + 5.0 or not Sim.clear_of_airfield(q.x, q.y) or _inside_town(q):
 			continue
+		if not Sim.clear_of_roads(q.x, q.y, 6.0):
+			continue
 		if not _pylon_clear(q):
 			continue
 		xf.append(Transform3D(Basis(), Vector3(q.x, y, q.y)))
@@ -2354,6 +2440,8 @@ func _windfarm() -> void:
 			continue
 		if Sim.roads.bridge_headroom(q.x, q.y, 45.0) < INF:
 			continue                        # a rotor sweeps forty metres
+		if not Sim.clear_of_roads(q.x, q.y, 6.0):
+			continue
 		var t := Turbine.new()
 		t.build()
 		add_child(t)
@@ -2441,12 +2529,17 @@ class Rubble extends Node3D:
 		var yaw := Basis(Vector3.UP, at.basis.get_euler().y)
 		var hx: float = size.x * 0.5
 		var hz: float = size.z * 0.5
-		# on the lowest ground under the footprint, so no corner of it is in the air
-		var ground := INF
+		# On the ground in the middle, where its solid heap stands
+		# (`Obstacles._leave_rubble`). It was put on the lowest ground under
+		# the footprint, so no corner was in the air -- and on a crater's rim
+		# that was the bottom of the bowl, metres under the solid heap, which
+		# stood over it unseen. The corners are skirted down instead, below.
+		var ground: float = Sim.height_at(at.origin.x, at.origin.z)
+		var lowest := ground
 		for sx in [-1.0, 0.0, 1.0]:
 			for sz in [-1.0, 0.0, 1.0]:
 				var q: Vector3 = at.origin + yaw * Vector3(sx * hx, 0.0, sz * hz)
-				ground = minf(ground, Sim.height_at(q.x, q.z))
+				lowest = minf(lowest, Sim.height_at(q.x, q.z))
 		transform = Transform3D(yaw, Vector3(at.origin.x, ground, at.origin.z))
 		# as tall as the solid heap, where there is one
 		var peak: float = clampf(size.y * BLOCK_HEAP * 1.3, 1.0, 5.0)
@@ -2467,6 +2560,11 @@ class Rubble extends Node3D:
 				* Basis(Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized(),
 					rng.randf_range(0.05, 0.25))
 			_box_at(st, sb, slab, Vector3(su * hx, slab.y * 0.15, sv * hz))
+		# down to the ground where it falls away under the footprint
+		if ground - lowest > 0.3:
+			var drop_h: float = ground - lowest + 0.4
+			_box_at(st, Basis.IDENTITY, Vector3(hx * 1.9, drop_h, hz * 1.9),
+				Vector3(0.0, -drop_h * 0.5 + 0.2, 0.0))
 		var n: int = clampi(int(size.x * size.z / 4.0), 24, 110)
 		for k in n:
 			# anywhere over the footprint and a little past it, the big

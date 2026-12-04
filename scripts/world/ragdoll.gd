@@ -344,6 +344,7 @@ func spawn_from(xf: Transform3D, velocity: Vector3) -> void:
 
 func _ready() -> void:
 	add_to_group("ragdolls")
+	set_physics_process(false)
 	var xf: Transform3D = get_meta("spawn_xf", Transform3D.IDENTITY)
 	var vel: Vector3 = get_meta("spawn_vel", Vector3.ZERO)
 	global_transform = Transform3D(Basis(), xf.origin)
@@ -445,10 +446,158 @@ func _ground_patch(at: Vector3, under := INF) -> void:
 ## when his time is up. Two timers: this was a frame callback for every body
 ## for the whole of its life, to do two things once each.
 func _enter_tree() -> void:
+	if not live.has(self):
+		live.append(self)
 	if is_inside_tree() and not has_meta("timed"):
 		set_meta("timed", true)
 		get_tree().create_timer(2.2, false).timeout.connect(_bleed)
 		get_tree().create_timer(maxf(life, 0.05), false).timeout.connect(queue_free)
+
+func _exit_tree() -> void:
+	live.erase(self)
+
+# --------------------------------------------------------- shot and blasted
+## Every body lying (or falling) in the world. A round or a blast that finds
+## one moves it: the dead were scenery, and a man who had fallen took a burst
+## and a grenade as if he were not there.
+static var live: Array = []
+
+## The first limb of any body on the segment `from`-`to`: [t, body, limb]
+## with t along the segment, or [] for none.
+static func ray(from: Vector3, to: Vector3) -> Array:
+	var best: Array = []
+	var best_t := INF
+	var mid: Vector3 = (from + to) * 0.5
+	var reach: float = from.distance_to(to) * 0.5 + 2.5
+	for r in live:
+		if not is_instance_valid(r) or not r.is_inside_tree():
+			continue
+		var rd: Ragdoll = r
+		var core: Node3D = rd.bodies.get("torso", rd.bodies.get("pelvis", null))
+		if core == null or not is_instance_valid(core) or core.global_position.distance_to(mid) > reach:
+			continue
+		for k in rd.bodies:
+			var b: RigidBody3D = rd.bodies[k]
+			if not is_instance_valid(b):
+				continue
+			var box: AABB = _box_of(b)
+			if box.size == Vector3.ZERO:
+				continue
+			var inv: Transform3D = b.global_transform.affine_inverse()
+			var lf: Vector3 = inv * from
+			var lt: Vector3 = inv * to
+			var crossed: Variant = box.intersects_segment(lf, lt)
+			if crossed == null:
+				continue
+			var t: float = lf.distance_to(crossed as Vector3) / maxf(lf.distance_to(lt), 1e-6)
+			if t < best_t:
+				best_t = t
+				best = [t, rd, k]
+	return best
+
+static func _box_of(b: RigidBody3D) -> AABB:
+	for c in b.get_children():
+		var cs := c as CollisionShape3D
+		if cs == null or cs.shape == null:
+			continue
+		var sz := Vector3.ZERO
+		if cs.shape is BoxShape3D:
+			sz = (cs.shape as BoxShape3D).size
+		elif cs.shape is CapsuleShape3D:
+			var cap := cs.shape as CapsuleShape3D
+			sz = Vector3(cap.radius * 2.0, cap.height, cap.radius * 2.0)
+		elif cs.shape is SphereShape3D:
+			sz = Vector3.ONE * (cs.shape as SphereShape3D).radius * 2.0
+		return AABB(cs.position - sz * 0.5, sz)
+	return AABB()
+
+## A round into limb `k` at `at`, going `dir`, `dmg` its weight.
+func struck(k: String, at: Vector3, dir: Vector3, dmg: float) -> void:
+	var b: RigidBody3D = bodies.get(k, null)
+	if b == null or not is_instance_valid(b):
+		return
+	# As velocities, and small ones. It was an impulse of up to 130 on the
+	# limb hit, off its middle: on a four-kilogram arm that is thirty metres
+	# a second and a spin the joints could not hold, and the body flailed and
+	# whirled about the ground. A hit is a jolt: the limb a couple of metres
+	# a second, the rest of him along with it, a little turn and no more.
+	var dv: float = clampf(dmg * 0.05, 0.7, 2.2)
+	var push: Vector3 = (dir.normalized() + Vector3(0, 0.25, 0)).normalized()
+	# Nearly all of it to the whole of him, and only a little more to the limb
+	# hit: one limb sent off much faster than the rest is pulled back by its
+	# joint, and a burst of those, each on top of the last, wound the body up
+	# into a whirl -- forty radians a second, from fifteen rounds.
+	for n in bodies:
+		var o: RigidBody3D = bodies[n]
+		if not is_instance_valid(o):
+			continue
+		o.sleeping = false
+		# Up to a speed along the round, not on top of whatever it has: a
+		# burst added each round to the last, fifteen of them twenty metres a
+		# second, and the body went tumbling across the ground. Now the next
+		# round only tops up what the last one left.
+		var want: float = dv * (0.75 if o == b else 0.4)
+		var along: float = o.linear_velocity.dot(push)
+		var add: float = clampf(want * 1.6 - along, 0.0, want)
+		o.linear_velocity += push * add
+	# the turn a blow off the middle gives, small and capped
+	var arm: Vector3 = at - b.global_position
+	b.angular_velocity += (arm.cross(push) * dv * 1.5).limit_length(1.2)
+	_tame()
+	# and held in hand for a moment, while the joints take it up
+	_tame_t = TAME_FOR
+	if not is_physics_processing():
+		for n in bodies:
+			var o: RigidBody3D = bodies[n]
+			if is_instance_valid(o):
+				o.angular_damp = 5.0
+		set_physics_process(true)
+
+## How long after a round strikes him the body is held in hand.
+const TAME_FOR := 0.6
+var _tame_t := 0.0
+
+func _physics_process(delta: float) -> void:
+	_tame_t -= delta
+	_tame()
+	if _tame_t <= 0.0:
+		# let go: the ordinary limp body again
+		for n in bodies:
+			var o: RigidBody3D = bodies[n]
+			if is_instance_valid(o):
+				o.angular_damp = 1.2
+		set_physics_process(false)
+
+## No limb faster than a body is ever really thrown, nor spinning faster
+## than one tumbles: rounds land many to the second, and each added to the
+## last until the joints let go.
+func _tame() -> void:
+	for n in bodies:
+		var o: RigidBody3D = bodies[n]
+		if is_instance_valid(o):
+			o.linear_velocity = o.linear_velocity.limit_length(9.0)
+			o.angular_velocity = o.angular_velocity.limit_length(7.0)
+
+## A blast at `pos`, `r` its reach: every body inside it thrown away from it
+## and up, harder the nearer.
+static func blast(pos: Vector3, r: float) -> void:
+	for x in live:
+		if not is_instance_valid(x):
+			continue
+		var rd: Ragdoll = x
+		for k in rd.bodies:
+			var b: RigidBody3D = rd.bodies[k]
+			if not is_instance_valid(b):
+				continue
+			var away: Vector3 = b.global_position - pos
+			var d: float = away.length()
+			if d > r:
+				continue
+			var f: float = 1.0 - d / r
+			away = away / maxf(d, 0.05)
+			b.sleeping = false
+			b.linear_velocity += (away * 9.0 + Vector3(0, 5.0, 0)) * f
+			b.angular_velocity += Vector3(randf_range(-6, 6), randf_range(-6, 6), randf_range(-6, 6)) * f
 
 func _bleed() -> void:
 	if (calm or not lost.is_empty()) and bodies.has("torso") \

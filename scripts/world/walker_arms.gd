@@ -63,6 +63,20 @@ func _fight(delta: float) -> void:
 		w._throw_t = 0.0
 		w._shot_cd = 0.75
 		Sfx.play_ui(world, "pin", -6.0)
+	# the knife
+	if Sim.tapped(&"melee") and w._melee_t < 0.0 and w._throw_t < 0.0 and w._grab_t < 0.0 \
+			and w._trav == "" and not w.prone:
+		w._melee_t = 0.0
+		w.melee_landed = false
+		w._shot_cd = maxf(w._shot_cd, Melee.SPAN)
+		Melee.swish(w)
+	if w._melee_t >= 0.0:
+		w._melee_t += delta / Melee.SPAN
+		if not w.melee_landed and w._melee_t >= Melee.STRIKE:
+			w.melee_landed = true
+			Melee.strike(w, Melee.victim(w, w.side, Vector3(-sin(w.yaw), 0.0, -cos(w.yaw))))
+		if w._melee_t >= 1.0:
+			w._melee_t = -1.0
 	if w._throw_t >= 0.0:
 		# it leaves the hand when the arm comes through, not when the key
 		# goes down
@@ -99,7 +113,7 @@ func _fight(delta: float) -> void:
 			_burst_left = 0
 			Sfx.play_ui(world, "clink", -12.0, 1.3)
 			Sim.report("%s — %s" % [String(g["name"]), nxt.to_upper()], Sim.Ev.INFO)
-	var pulled: bool = w._trigger() and w._block < 0.4
+	var pulled: bool = w._trigger() and w._block < 0.4 and w._melee_t < 0.0
 	var edge: bool = pulled and not w._trigger_was
 	w._trigger_was = pulled
 	if Sim.tapped(&"reload") and w.reloading <= 0.0 and w.ammo < full and w.spare > 0:

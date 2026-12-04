@@ -96,6 +96,22 @@ static func multimesh(mesh: Mesh, xforms: Array, nm: String) -> MultiMeshInstanc
 	mmi.multimesh = mm
 	return mmi
 
+## Every surface of `m` fading out with distance, each pixel by itself:
+## whole from the eye to `from`, dithered away to nothing at `to`. Scatter
+## drawn in batches faded batch by batch, and a batch is a tile of country --
+## a whole wood came in at once.
+static func fade_out(m: ArrayMesh, from: float, to: float) -> ArrayMesh:
+	for i in m.get_surface_count():
+		var sm: Material = m.surface_get_material(i)
+		if sm is BaseMaterial3D:
+			var d: BaseMaterial3D = (sm as BaseMaterial3D).duplicate()
+			d.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_DITHER
+			# the wrong way round on purpose: fading out, not in
+			d.distance_fade_min_distance = to
+			d.distance_fade_max_distance = from
+			m.surface_set_material(i, d)
+	return m
+
 static func begin() -> SurfaceTool:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)

@@ -143,6 +143,17 @@ uniform float r_top = 6374600.0;
 // The ground, as a sphere: sea level. A ray that goes into it has no cloud
 // beyond it, whatever the far side of the planet holds.
 uniform float r_ground = 6371000.0;
+// The camera's height over each of the three spheres, and which way is up
+// from the planet's centre where it is: worked on the CPU in double. In
+// single precision a ray against a sphere the size of the planet is |oc|^2 -
+// r^2, two numbers of 4e13 taken from each other, and what came out of it
+// near the horizon moved by kilometres from one frame to the next: the cloud
+// along the horizon shook as the camera moved.
+uniform float h_base = -2200.0;
+uniform float h_top = -3600.0;
+uniform float h_ground = 0.0;
+uniform vec3 eye_up = vec3(0.0, 1.0, 0.0);
+uniform float eye_r = 6371000.0;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 uniform float coverage = 0.48;
 uniform float density_mul = 1.0;
@@ -234,7 +245,19 @@ float density(vec3 p, out float column, float foot) {
 	// `noise_scale` is for.
 	vec3 pu = to_planet * up;
 	vec3 q = pu * noise_scale + wind_uv * wind_time;
-	float shape = texture(vol, q).r * profile - (1.0 - coverage);
+	float sv = texture(vol, q).r;
+	// Wider than a few kilometres to the pixel, the weather's finest lumps are
+	// smaller than one: read once a pixel they came out as specks, a sky of
+	// small clouds from orbit that crawled as it turned. Four reads across the
+	// pixel instead, which is their average.
+	if (foot > 2500.0) {
+		vec3 ta = normalize(cross(pu, abs(pu.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+		vec3 tb = cross(pu, ta);
+		float o = foot / max(r_ground, 1.0) * noise_scale * 0.7;
+		sv = (texture(vol, q + ta * o).r + texture(vol, q - ta * o).r
+			+ texture(vol, q + tb * o).r + texture(vol, q - tb * o).r) * 0.25;
+	}
+	float shape = sv * profile - (1.0 - coverage);
 	if (shape <= 0.0) {
 		return 0.0;
 	}
@@ -258,13 +281,28 @@ float density(vec3 p, out float column, float foot) {
 	// came out as speckle that crawled as the view moved, and every read
 	// landed somewhere new in the volume, which is what the GPU paid for.
 	// Past it, the detail's average.
-	float dw = 1.0 - smoothstep(1500.0, 6000.0, foot);
-	float detail = dw > 0.0 ? mix(0.5, texture(vol, qd).g, dw) : 0.5;
+	//
+	// Gone by the time it is a pixel across, not long after: its finest is a
+	// kilometre, and read from 1.5 to 6 km a pixel it was all speckle.
+	float dw = 1.0 - smoothstep(250.0, 1100.0, foot);
+	float detail = dw > 0.0 ? mix(0.46, texture(vol, qd).g, dw) : 0.46;
 	float cut = (1.0 - detail) * erode;
 	// `shape` is the same field with the profile taken off it again.
 	column = max(shape + (1.0 - profile) * (shape + 1.0 - coverage)
 		/ max(profile, 0.05) - cut, 0.0) * density_mul * density_k;
 	return max(shape - cut, 0.0) * density_mul * density_k;
+}
+
+// The same from the eye, `h` its height over the sphere (see `h_base`).
+vec2 eye_hit(vec3 d, float r, float h) {
+	float b = eye_r * dot(eye_up, d);
+	float c = h * (h + 2.0 * r);
+	float disc = b * b - c;
+	if (disc < 0.0) {
+		return vec2(1.0, -1.0);
+	}
+	float s = sqrt(disc);
+	return vec2(-b - s, -b + s);
 }
 
 // Where a ray crosses a sphere about the planet's centre; x is the near root and
@@ -288,8 +326,8 @@ void vertex() {
 void fragment() {
 	vec3 eye = (INV_VIEW_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
 	vec3 dir = normalize(wpos - eye);
-	vec2 inner = shell_hit(eye, dir, r_base);
-	vec2 outer = shell_hit(eye, dir, r_top);
+	vec2 inner = eye_hit(dir, r_base, h_base);
+	vec2 outer = eye_hit(dir, r_top, h_top);
 	if (outer.x > outer.y) {
 		discard;
 	}
@@ -311,7 +349,7 @@ void fragment() {
 	// Nothing through the planet. From under the base a ray that looks down
 	// leaves the inner sphere on the far side of the world, and the "slab" it
 	// then finds is the cloud over the antipodes.
-	vec2 ground = shell_hit(eye, dir, r_ground);
+	vec2 ground = eye_hit(dir, r_ground, h_ground);
 	if (ground.x < ground.y && ground.x > 0.0) {
 		t1 = min(t1, ground.x);
 	}
@@ -330,7 +368,14 @@ void fragment() {
 	}
 	// Bounded, or looking along the layer marches to the horizon and costs the
 	// whole screen. Beyond this the sky's own gradient takes over.
-	t1 = min(t1, t0 + 52000.0);
+	//
+	// Further when the ray comes in from over the top or under the base. Just
+	// over the tops and looking out level, a ray falls into the layer only as
+	// fast as the planet curves away under it -- two hundred metres in fifty
+	// kilometres -- and the top of the slab, where the profile has thinned to
+	// nothing, was all it ever reached: climbing out of the deck, the deck
+	// vanished from the view ahead.
+	t1 = min(t1, t0 + (t0 > 1.0 ? 170000.0 : 52000.0));
 	// A march that is fine where you are and coarse where you are looking.
 	//
 	// Spread evenly, twenty steps over fifty kilometres is two and a half
@@ -493,6 +538,20 @@ func follow(cam: Camera3D) -> void:
 	_mat.set_shader_parameter("r_base", (Sim.PLANET_R + BASE) * k)
 	_mat.set_shader_parameter("r_top", (Sim.PLANET_R + TOP) * k)
 	_mat.set_shader_parameter("r_ground", Sim.PLANET_R * k)
+	# the camera against them, in double (see `h_base` in the shader)
+	# component by component: a Vector3 is single precision, and this is the
+	# subtraction that has to be done in double
+	var cp: Vector3 = cam.global_position
+	var pc: Vector3 = Sim.planet_centre
+	var ox: float = float(cp.x) - float(pc.x)
+	var oy: float = float(cp.y) - float(pc.y)
+	var oz: float = float(cp.z) - float(pc.z)
+	var er: float = sqrt(ox * ox + oy * oy + oz * oz)
+	_mat.set_shader_parameter("eye_r", er)
+	_mat.set_shader_parameter("eye_up", Vector3(ox, oy, oz) / maxf(er, 1e-6))
+	_mat.set_shader_parameter("h_base", er - (Sim.PLANET_R + BASE) * k)
+	_mat.set_shader_parameter("h_top", er - (Sim.PLANET_R + TOP) * k)
+	_mat.set_shader_parameter("h_ground", er - Sim.PLANET_R * k)
 	# From well above the layer a ray only crosses it -- a few kilometres of
 	# slab, not fifty along it -- and a dozen samples see what thirty-two did.
 	var alt: float = cam.global_position.distance_to(Sim.planet_centre) / maxf(k, 1e-6) - Sim.PLANET_R

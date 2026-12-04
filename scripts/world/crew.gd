@@ -528,6 +528,24 @@ func leave_tank() -> void:
 
 func on_walker_died(where: Vector3) -> void:
 	var fight := world.cqb
+	# Killed where he stood while he was up on a gunship's guns: his body is
+	# left on the street, hidden, and a blast there still finds it. The guns
+	# go, and he comes back the way any dead man does. Left alone, the death
+	# was ignored (he was not on foot), and when the gunship went off station
+	# it handed him the aircraft parked at the start of the match instead of
+	# the man -- sitting in a jet on the ground somewhere out of town.
+	if is_instance_valid(station_walker) and bool(station_walker.get("dead")):
+		var sw: Node = station_walker
+		station_walker = null
+		if world.gunning:
+			toggle_gunner()
+		world.walker = sw
+		world.on_foot = true
+		if is_instance_valid(world.called_gunship):
+			world.street_fight._cqb_gunship_done()
+		world.hud.walker = sw
+		world.hud.aircraft = null
+		world.veil.aircraft = null
 	if is_instance_valid(fight):
 		var by: Node = world.walker.last_attacker if is_instance_valid(world.walker) else null
 		# In a session the round that did it was fired on the host, and only
@@ -555,8 +573,18 @@ func on_walker_died(where: Vector3) -> void:
 		world.session.offer_redeploy()
 		return
 	await world.get_tree().create_timer(3.5).timeout
-	if not world.on_foot or not world.is_inside_tree():
+	if not world.is_inside_tree():
 		return
+	if not world.on_foot:
+		# Into something since -- a vehicle, an aircraft of his own, the guns
+		# again: he stays in it. Anything else in a street fight, and he is
+		# put back on the street: the aircraft left parked at the start of
+		# the match is never somewhere to come back to.
+		var in_own: bool = is_instance_valid(world.tank) or is_instance_valid(station_walker) \
+			or (is_instance_valid(world.player) and world.player != world.cqb_parked
+				and world.player.is_alive() and bool(world.player.get("active")))
+		if in_own or not is_instance_valid(fight):
+			return
 	if is_instance_valid(world.walker):
 		world.walker.queue_free()
 	# Back in with the rest of the side, not six paces from where it happened:

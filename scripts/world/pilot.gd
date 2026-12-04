@@ -1018,6 +1018,108 @@ const EYE_RELIEF := 0.05
 func has_gun() -> bool:
 	return is_instance_valid(gun_node)
 
+# ------------------------------------------------------------------ knife
+var _knife: MeshInstance3D = null
+
+## The knife in the support hand, out only while it is being used.
+func _show_knife(yes: bool) -> void:
+	if not yes:
+		if _knife != null and is_instance_valid(_knife):
+			_knife.visible = false
+		return
+	if _knife == null or not is_instance_valid(_knife):
+		var st := MeshKit.begin()
+		# grip in the fist, guard, and the blade on past the fingers
+		MeshKit.box(st, Vector3(0.024, 0.11, 0.030), Vector3(0, -0.02, 0))
+		MeshKit.box(st, Vector3(0.05, 0.012, 0.034), Vector3(0, -0.08, 0))
+		var blade := MeshKit.begin()
+		MeshKit.prism(blade, PackedVector2Array([Vector2(-0.014, -0.086), Vector2(0.016, -0.086),
+			Vector2(0.012, -0.22), Vector2(-0.002, -0.27), Vector2(-0.014, -0.23)]),
+			Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1), PackedFloat32Array([0.003, 0.003, 0.002, 0.001, 0.002]))
+		var m := MeshKit.finish(st, MeshKit.mat(Color(0.10, 0.10, 0.10), 0.7, 0.1))
+		blade.commit(m)
+		m.surface_set_material(1, MeshKit.mat(Color(0.55, 0.56, 0.58), 0.25, 0.9))
+		_knife = MeshInstance3D.new()
+		_knife.mesh = m
+		_knife.name = "Knife"
+		var palm: Node3D = (_hand_l.get("palm") as Node3D) if not _hand_l.is_empty() else null
+		if palm != null and is_instance_valid(palm):
+			palm.add_child(_knife)
+			_knife.position = Vector3(0, -0.03, 0.0)
+		else:
+			fore_l.add_child(_knife)
+			_knife.position = Vector3(0, -0.33, 0.0)
+	_knife.visible = true
+
+# ------------------------------------------------------------------ hit
+## How a hit moves him: the chest (pitch, twist, roll), the head and the hips,
+## each a spring knocked by the hit and settling back where the pose has it.
+## Nothing else in the rig knows about it -- the pose is worked out as ever and
+## this is put on top -- so a man takes a round mid-stride, on the sights or
+## reloading, and goes on with what he was doing.
+var _fl := Vector3.ZERO
+var _fl_v := Vector3.ZERO
+var _flh := Vector3.ZERO
+var _flh_v := Vector3.ZERO
+var _flp := Vector3.ZERO
+var _flp_v := Vector3.ZERO
+const FL_K := 150.0              # the chest's spring: back in about a third of a second
+const FL_C := 12.0
+const FLH_K := 230.0             # the neck's, quicker
+const FLH_C := 15.0
+const FLP_K := 110.0             # the hips', a stagger
+const FLP_C := 12.0
+
+## Knocked: `push` the way it shoved him, in the world; `at_h` how high on
+## him it landed, metres over his feet; `force` from a graze (0.2) to a
+## heavy round in the chest or a blast close by (1 and over).
+func flinch(push: Vector3, at_h: float, force: float) -> void:
+	var l: Vector3 = global_transform.basis.orthonormalized().inverse() * push
+	l.y = 0.0
+	l = l.normalized() if l.length() > 0.01 else Vector3(0, 0, 1)
+	force = clampf(force, 0.0, 1.6)
+	var low: bool = at_h < 0.9
+	var on_head: bool = at_h > 1.5
+	var chest: float = 0.45 if low else 1.0
+	# the top of him goes the way he was pushed, and one shoulder first
+	_fl_v += Vector3(l.z * 7.5 * chest, randf_range(-3.5, 3.5) * chest, -l.x * 6.0 * chest) * force
+	# the head snaps with a round to it, and lags a little behind the chest
+	# when the chest goes
+	if on_head:
+		_flh_v += Vector3(l.z * 16.0, randf_range(-7.0, 7.0), -l.x * 12.0) * force
+	else:
+		_flh_v += Vector3(-l.z * 2.5, randf_range(-2.0, 2.0), l.x * 2.5) * force
+	# a leg knocked out from under him drops the hips; the rest shove them
+	_flp_v += (Vector3(l.x, 0.0, l.z) * (1.1 if low else 0.55) + Vector3(0, -1.3 if low else -0.35, 0)) * force
+	_kick = minf(_kick + 0.5 * force, 1.6)
+
+## One step of the springs; false once they have all settled.
+func _flinch_step(delta: float) -> bool:
+	if _fl == Vector3.ZERO and _fl_v == Vector3.ZERO and _flh == Vector3.ZERO \
+			and _flh_v == Vector3.ZERO and _flp == Vector3.ZERO and _flp_v == Vector3.ZERO:
+		return false
+	var n: int = maxi(1, ceili(delta / 0.016))
+	var h: float = delta / float(n)
+	for i in n:
+		_fl_v += (-FL_K * _fl - FL_C * _fl_v) * h
+		_fl += _fl_v * h
+		_flh_v += (-FLH_K * _flh - FLH_C * _flh_v) * h
+		_flh += _flh_v * h
+		_flp_v += (-FLP_K * _flp - FLP_C * _flp_v) * h
+		_flp += _flp_v * h
+	_fl = _fl.clamp(Vector3(-0.6, -0.5, -0.5), Vector3(0.6, 0.5, 0.5))
+	_flh = _flh.clamp(Vector3(-0.7, -0.6, -0.6), Vector3(0.7, 0.6, 0.6))
+	_flp = _flp.clamp(Vector3(-0.25, -0.30, -0.25), Vector3(0.25, 0.05, 0.25))
+	if _fl.length() + _fl_v.length() * 0.05 + _flh.length() + _flh_v.length() * 0.05 \
+			+ _flp.length() + _flp_v.length() * 0.05 < 0.002:
+		_fl = Vector3.ZERO
+		_fl_v = Vector3.ZERO
+		_flh = Vector3.ZERO
+		_flh_v = Vector3.ZERO
+		_flp = Vector3.ZERO
+		_flp_v = Vector3.ZERO
+	return true
+
 ## The shot going off: the weapon comes back into the shoulder and settles.
 func kick(amount: float) -> void:
 	_kick = minf(_kick + amount, 1.6)
@@ -1656,6 +1758,12 @@ func animate(delta: float) -> void:
 			_clear_locks()
 		_plant_feet(delta)
 		_stoop(delta)
+	# knocked by a round or a blast, and springing back (`flinch`)
+	if _flinch_step(delta) and ps_l < 1.0:
+		torso.transform.basis = Basis.from_euler(_fl * (1.0 - ps_l)) * torso.transform.basis
+		hips.position += _flp * (1.0 - ps_l)
+		if ps_l <= 0.0:
+			head.transform.basis = Basis.from_euler(_flh) * head.transform.basis
 	if in_action == "slide":
 		hips.position.y = 0.36
 	# the eye settles to where this stance puts it, with only a breath of the
@@ -1735,6 +1843,25 @@ func animate(delta: float) -> void:
 			hand = thrown.lerp(held, smoothstep(0.68, 1.0, act))
 		_two_bone(arm_l, fore_l, hand, ARM_1, ARM_2,
 			Vector3(-0.8, -0.2 if act > 0.3 and act < 0.7 else -1.0, 0.4))
+	_show_knife(in_action == "stab")
+	if in_action == "stab":
+		# The support hand off the weapon, down to the knife at the hip, and
+		# a thrust out at chest height; the chest turns into it and he leans
+		# in behind the blade.
+		var tt := torso.global_transform.affine_inverse()
+		var held: Vector3 = tt * (weapon_mount.global_transform * _grip_l())
+		var drawn := Vector3(-0.22, 0.06, -0.10)
+		var out := Vector3(-0.04, 0.36, -0.66)
+		var hand: Vector3
+		if act < 0.28:
+			hand = held.lerp(drawn, smoothstep(0.0, 0.28, act))
+		elif act < 0.42:
+			hand = drawn.lerp(out, smoothstep(0.28, 0.42, act))
+		elif act < 0.58:
+			hand = out
+		else:
+			hand = out.lerp(held, smoothstep(0.58, 1.0, act))
+		_two_bone(arm_l, fore_l, hand, ARM_1, ARM_2, Vector3(-0.9, -0.5, 0.2))
 	if in_action == "vault" or in_action == "grab":
 		# the support hand leaves the weapon for the wall, or the ground
 		var w: float = sin(act * PI)
@@ -2063,6 +2190,12 @@ func _place_weapon(delta: float, look: float, moving: bool, speed: float) -> voi
 	off.z += _kick * (0.030 if not hand else 0.022)
 	pitch_r += _kick * (0.035 if not hand else 0.16) * (1.0 - a)
 	off.y += _kick * 0.004 * (1.0 - a)
+	# a hit throws the weapon with the chest it is held against
+	if _fl != Vector3.ZERO:
+		pitch_r += _fl.x * 0.9
+		yaw_r += _fl.y * 0.8
+		roll_r += _fl.z * 0.7
+		off += Vector3(-_fl.z * 0.40 + _flp.x, _flp.y - absf(_fl.x) * 0.05, _fl.x * 0.30 + _flp.z)
 	# reloading: the weapon rolls over and tips up so the magazine well is
 	# where the other hand can get at it
 	if in_reload >= 0.0:
