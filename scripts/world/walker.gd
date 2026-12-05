@@ -1875,6 +1875,12 @@ func _scan() -> void:
 		if d < best:
 			best = d
 			target_jet = n
+	# a car parked in the street, nearer than anything else: driven away
+	# (`Crew.board` takes it off the street as one that is driven)
+	if frame == null and not TownSet.live.is_empty():
+		var car: MeshInstance3D = TownSet.car_near(global_position, minf(best, 1.6))
+		if car != null:
+			target_jet = car
 
 ## The lift within reach, and what U does there (`Lift.near`).
 var _lift_here: Array = []
@@ -1907,6 +1913,8 @@ func prompt() -> String:
 		return way_out
 	if target_jet == null:
 		return ""
+	if target_jet.has_meta("street_car"):
+		return "U   get into the car"
 	var nm := "aircraft"
 	if target_jet.has_method("display_name"):
 		nm = target_jet.display_name()

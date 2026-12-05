@@ -443,8 +443,20 @@ func _prop(kind: String, x_in: float, z_in: float, yaw: float) -> bool:
 				else tones[_rng.randi() % tones.size()]
 			_place_mesh(at, yaw, StreetCars.car(style, paint, faction))
 			_glaze_prop(_last_mesh, StreetCars.glazing(style), style)
-			for sb in StreetCars.solids(style):
+			var parts: Array = StreetCars.solids(style)
+			var ids := PackedInt32Array()
+			for si in parts.size():
+				var sb: Array = parts[si]
 				_solid(at + Basis(Vector3.UP, yaw) * (sb[1] as Vector3), sb[0], yaw, kind)
+				ids.append(_boxes[_boxes.size() - 1])
+				# the cabin over the waist is glass and pillars: through it
+				# a round goes as far as the panes let it
+				if si > 0:
+					Obstacles.set_open(_boxes[_boxes.size() - 1])
+			# and it can be got into and driven away (`take_car`)
+			if is_instance_valid(_last_mesh):
+				_last_mesh.set_meta("street_car", [style, paint, faction, ids])
+				_cars.append(_last_mesh)
 		"truck":
 			# a delivery lorry, its box a firm's colour
 			var tones: Array = CAR_TONES.get(faction, CAR_TONES["usa"])
@@ -936,6 +948,62 @@ func _hollow(id: int) -> void:
 	stats["interiors"] = int(stats.get("interiors", 0)) + 1
 	stats["doors"] = int(stats.get("doors", 0)) + doors
 
+# ---------------------------------------------------------------- the cars
+## The parked cars of this town that can still be driven away.
+var _cars: Array = []
+
+## Whether parked car `mi` is still a car: not flattened, blown apart or heaped.
+static func _drivable(mi: Variant) -> bool:
+	if not is_instance_valid(mi) or not (mi as Node).has_meta("street_car") \
+			or (mi as Node).has_meta("flat") or (mi as Node).is_queued_for_deletion():
+		return false
+	for id in ((mi as Node).get_meta("street_car") as Array)[3]:
+		if Obstacles.gone(int(id)):
+			return false
+	return true
+
+## The parked car nearest `p` within `reach` of its body, in any town
+## standing, or null.
+static func car_near(p: Vector3, reach: float) -> MeshInstance3D:
+	var best: MeshInstance3D = null
+	var bd := reach
+	for t in live:
+		if not is_instance_valid(t) or Vector2(p.x - t.centre.x, p.z - t.centre.y).length() > HALF + 20.0:
+			continue
+		for i in range((t._cars as Array).size() - 1, -1, -1):
+			var mi: Variant = t._cars[i]
+			if not _drivable(mi):
+				t._cars.remove_at(i)
+				continue
+			var m := mi as MeshInstance3D
+			if m.global_position.distance_squared_to(p) > 64.0:
+				continue
+			var d: float = MeshKit.box_distance(m.mesh.get_aabb(), m.global_transform.affine_inverse() * p)
+			if d < bd:
+				bd = d
+				best = m
+	return best
+
+## Take parked car `mi` off the street to be driven: its boxes, its glass and
+## its mesh go, and what is needed to put a driven one where it stood comes
+## back -- [kind, paint, faction, transform] -- or empty if it cannot be.
+static func take_car(mi: MeshInstance3D) -> Array:
+	if not _drivable(mi):
+		return []
+	var info: Array = mi.get_meta("street_car")
+	var t := mi.get_parent() as TownSet
+	for id in (info[3] as PackedInt32Array):
+		Obstacles.remove(int(id))
+		if t != null:
+			t._breaks.erase(int(id))
+			t._box_mesh.erase(int(id))
+	if t != null:
+		t._cars.erase(mi)
+	shatter_on(mi, false)
+	var xf: Transform3D = mi.global_transform
+	mi.queue_free()
+	return ["car_" + String(info[0]), info[1], info[2], xf]
+
 # --------------------------------------------------------------------- glass
 ## Every pane of glass in every town standing, as [node, middle, normal, along,
 ## half width, half height]. A round through one breaks it and goes on; a
@@ -1034,6 +1102,9 @@ static func _shatter(i: int, loud := true) -> void:
 		d.spin = Vector3(randf_range(-9, 9), randf_range(-9, 9), randf_range(-9, 9))
 		d.rest_offset = 0.02
 		d.life = 25.0
+		# only what is under it: from the frame of a car's window, the top of
+		# the cabin's box was "the floor" and every shard sat on the roof
+		d.reach_up = -0.6
 		world.add_child(d)
 		d.global_position = c + (p[3] as Vector3) * randf_range(-float(p[4]), float(p[4])) \
 			+ up * randf_range(-float(p[5]), float(p[5]))

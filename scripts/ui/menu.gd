@@ -31,6 +31,7 @@ const MISSIONS := [
 	["ffa", "FREE FOR ALL", "Hostile. Everyone shoots everyone; twelve kills wins."],
 	["launch", "SPACE LAUNCH", "No threats. On the pad in a three stage rocket with a capsule on top. Newton's gravity and nothing else: fly it to orbit by hand, come round the planet, and bring the capsule home under its parachute."],
 	["moon", "MOON SHOT", "No threats. On the pad in the big one: three stages and a spacecraft, three thousand tonnes. Orbit first; then a burn of three kilometres a second sends it to the moon, five days out on time warp, and another stops it there. H flies any part of it for you."],
+	["race", "RACE", "No threats. You and three others in cars, along the road out of the field: through every ring to the finish, against the clock and against them. Take any car, or anything else with wheels or tracks."],
 	["carrier", "CARRIER TRAP", "No threats. Three miles behind the boat with the hook down."],
 	["range", "FIRING RANGE", "No threats. On foot at a range on the edge of town: boards at 10 to 300 metres, every weapon on the rack behind the line and ammunition that does not run out. Each board shows its hits and where the last one went."],
 	["strike", "STRIKE", "No air threat. Armour columns, shipping and helicopters to hunt, wave after wave — nothing down there can shoot back at an aeroplane."],
@@ -504,19 +505,25 @@ func _rebuild_cards() -> void:
 	# the vehicles carry a faction now, and hiding a Humvee from the UNITED
 	# STATES page only to list it under GROUND was the wrong way round.
 	var ground_ids := _ground_for(faction)
+	if takes == "race":
+		# the cars first, then everything else that drives
+		ground_ids.sort_custom(func(x: String, y: String) -> bool:
+			return bool(VehicleSpec.KINDS[x].get("civil", false)) and not bool(VehicleSpec.KINDS[y].get("civil", false)))
 	if not ground_ids.is_empty():
 		for k in ground_ids:
 			var kd: Dictionary = VehicleSpec.KINDS[k]
 			var vb := Button.new()
 			vb.custom_minimum_size = Vector2(152, 62)
-			vb.text = "%s\n%s" % [str(kd["name"]), VCLASS_NAMES.get(
-				String(kd.get("class", "mbt")), "Vehicle")]
+			vb.text = "%s\n%s" % [str(kd["name"]), "Civilian car" if bool(kd.get("civil", false))
+				else VCLASS_NAMES.get(String(kd.get("class", "mbt")), "Vehicle")]
 			vb.add_theme_font_size_override("font_size", 12)
 			vb.pressed.connect(_select.bind("veh:" + k))
 			_grid.add_child(vb)
 			_cards["veh:" + k] = vb
 		if faction == "ground":
 			return
+	if takes == "race":
+		return
 	for id in JetSpec.ids_for(faction):
 		var spec := JetSpec.get_spec(id)
 		var b := Button.new()
@@ -542,12 +549,15 @@ func mode_takes(id: String) -> String:
 	# where they can be changed between lives.
 	if id in ["cqb", "ground", "arms", "range", "campaign"]:
 		return "none"
+	# a race takes something to drive, and nothing else
+	if id == "race":
+		return "race"
 	return "air"
 
 ## Make the list of things to take agree with the mode that was picked.
 func _apply_mode() -> void:
 	var takes := mode_takes(mission_id)
-	var town_fight: bool = takes != "air"
+	var town_fight: bool = takes == "none"
 	var story: bool = mission_id == "campaign"
 	if _cqb_row != null:
 		_cqb_row.visible = town_fight and not story
@@ -579,6 +589,8 @@ func _apply_mode() -> void:
 	# whatever was selected may not be on the list any more
 	if takes == "ground" and not (jet_id.begins_with("veh:") or jet_id == "foot"):
 		_select("foot")
+	elif takes == "race" and not jet_id.begins_with("veh:"):
+		_select("veh:car_saloon")
 	elif takes == "any" and jet_id.begins_with("sea:"):
 		_select("foot")
 
@@ -712,6 +724,17 @@ func _select(id: String) -> void:
 		for c in _stats.get_children():
 			c.queue_free()
 		var top: float = float(kd["top"]) * 3.6
+		if bool(kd.get("civil", false)):
+			# a car: nothing to lay and nothing to fire
+			_blurb.text = "%s\n\nSomebody's car. No gun and no armour: it is quick, it is quiet, and a rifle round goes through it.\n\nW/S drive, A/D steer, %s brake, U to get out. Any car parked in a street can be got into the same way: walk up to it and press U." % [
+				str(kd["name"]), Sim.keys.label(&"brakes")]
+			for r in [["ROLE", 1.0, "civilian car"],
+					["TOP SPEED", clampf(top / 200.0, 0.05, 1.0), "%d km/h" % int(top)],
+					["MASS", clampf(float(kd.get("mass", 1400.0)) / 2500.0, 0.05, 1.0),
+						"%d kg" % int(kd.get("mass", 1400.0))]]:
+				_stats.add_child(_stat_row(str(r[0]), float(r[1]), str(r[2])))
+			jet_changed.emit(id)
+			return
 		var vrows := [
 			["ROLE", 1.0, vclass_of(id)],
 			["TOP SPEED", clampf(top / 70.0, 0.05, 1.0), "%d km/h" % int(top)],

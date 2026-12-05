@@ -1132,6 +1132,47 @@ func bridge_floor(x: float, z: float, y_ref: float) -> float:
 				best = y
 	return best
 
+## Up on a deck here (within `below` under it to `above` over it): which way
+## is out across it from the centreline, and how far out from it this point
+## is -- (out x, out z, offset), or Vector3.INF off every deck. What keeps a
+## vehicle between the parapets: they are drawn, but nothing in the obstacle
+## field stood for them, so a car went through the side of a viaduct and
+## dropped two hundred metres into the valley.
+func deck_side(x: float, z: float, y: float) -> Vector3:
+	if road_bridges.is_empty():
+		return Vector3.INF
+	if not is_same(_deck_src, road_bridges):
+		_index_bridge_decks()
+	var q := Vector2(x, z)
+	for b in _deck_idx:
+		var lo: Vector2 = b["lo"]
+		var hi: Vector2 = b["hi"]
+		if x < lo.x - 4.0 or x > hi.x + 4.0 or z < lo.y - 4.0 or z > hi.y + 4.0:
+			continue
+		var pts: PackedVector2Array = b["pts"]
+		var ys: PackedFloat32Array = b["ys"]
+		for i in pts.size() - 1:
+			var a: Vector2 = pts[i]
+			var c: Vector2 = pts[i + 1]
+			var run := a.distance_to(c)
+			if run < 0.5:
+				continue
+			var dir := (c - a) / run
+			var t: float = (q - a).dot(dir)
+			if t < 0.0 or t > run:
+				continue
+			if is_cut(int(b["bi"]), i):
+				continue
+			var nrm := Vector2(-dir.y, dir.x)
+			var off: float = (q - a).dot(nrm)
+			if absf(off) > BRIDGE_HALF + 3.0:
+				continue
+			var dy: float = lerpf(ys[i], ys[i + 1], t / run) - Sim.planet_drop(x, z)
+			if y < dy - 1.0 or y > dy + 2.5:
+				continue
+			return Vector3(nrm.x * signf(off), nrm.y * signf(off), absf(off))
+	return Vector3.INF
+
 ## The ground, or the deck of a bridge if he is up on one: what something
 ## moving on the surface stands on.
 func drive_height(x: float, z: float, y_ref: float) -> float:

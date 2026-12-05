@@ -651,7 +651,7 @@ func _draw_driver() -> void:
 	# of the screen is not where the gun is laid -- the barrel is somewhere
 	# below it and off to one side of the view -- so a cross drawn there was an
 	# aiming mark for nothing in particular. G puts you on the sight.
-	var sight: bool = not riding_round() and tank.gunner
+	var sight: bool = not riding_round() and tank.gunner and tank.has_sight()
 	if sight:
 		draw_line(c - Vector2(30, 0), c - Vector2(8, 0), g, 1.5)
 		draw_line(c + Vector2(8, 0), c + Vector2(30, 0), g, 1.5)
@@ -676,7 +676,13 @@ func _draw_driver() -> void:
 	elif lay_off > 0.03:
 		gun_state = "LAYING %.0f deg" % rad_to_deg(lay_off)
 		gun_col = AMBER
-	_txt(Vector2(26, vp.y - 74.0), "%s %s" % [tank.weapon_label(), gun_state], 16, gun_col)
+	if tank.is_civil():
+		# nothing to fire: what gear and how hard the engine is working
+		var gname: String = "R" if tank.gear < 0 else str(tank.gear + 1)
+		_txt(Vector2(26, vp.y - 74.0), "GEAR %s   %4d RPM   %3d KM/H" % [gname, int(round(tank.rpm / 50.0) * 50.0),
+			int(absf(tank.speed) * 3.6)], 16, GREEN)
+	else:
+		_txt(Vector2(26, vp.y - 74.0), "%s %s" % [tank.weapon_label(), gun_state], 16, gun_col)
 	if tank.is_indirect():
 		var aim: Vector3 = tank.ground_aim()
 		if tank.map_target != Vector3.INF:

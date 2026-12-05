@@ -1163,7 +1163,10 @@ func _start(id: String, mission: String) -> void:
 	# hangar has picked.
 	if mission == "campaign":
 		id = Campaign.vehicle_of(Campaign.pick)
-	var keep := mission == "strike" or mission in ["ground", "arms", "campaign"]
+	var keep := mission == "strike" or mission in ["ground", "arms", "campaign", "race"]
+	# a race is run in something with wheels: a car, unless one was picked
+	if mission == "race" and not id.begins_with("veh:"):
+		id = "veh:car_saloon"
 	# "foot" is a choice in the modes that are fought over a town: no vehicle
 	_cqb_on_foot = id == "foot" or mission in ["cqb", "range"]
 	# ON FOOT in a mode flown from the field: on the flight line beside the
@@ -1286,6 +1289,12 @@ func _start(id: String, mission: String) -> void:
 			missions.setup_battle(mission)
 		"cqb", "ground", "arms", "range":
 			street_fight.setup_cqb(mission)
+		"race":
+			# the field as the ramp lays it, in the car; then out onto the road
+			missions.setup_ramp(true)
+			race = Race.new()
+			add_child(race)
+			race.begin(self, tank)
 		"campaign":
 			campaign = Campaign.new()
 			campaign.name = "Campaign"
@@ -1430,6 +1439,8 @@ func _on_mode_finished(_win: bool, _text: String) -> void:
 var cqb: CqbMatch = null
 ## The campaign mission being played, if one is: see `Campaign`.
 var campaign: Campaign = null
+## The race being run, in RACE.
+var race: Race = null
 var called_gunship: Aircraft = null
 var cqb_gun_t := 0.0
 var cqb_parked: Aircraft = null

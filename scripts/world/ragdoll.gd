@@ -88,6 +88,25 @@ static func _fall(world: Node, feet: Transform3D, velocity: Vector3, suit: Color
 			rs.spawn_standing(feet, velocity * 0.7 + from_dir * 1.5)
 		world.add_child(rs)
 		return
+	# Run down: thrown whole, at the speed of what hit him. Not in pieces --
+	# a car is not a shell -- and not a limb off as a round takes one; and
+	# not held to the speed a round's shove is held to (`_tame`), or a man
+	# hit at a hundred kilometres an hour dropped where he stood.
+	if KillFeed.cause == "roadkill":
+		var rr := Ragdoll.new()
+		rr.set_meta("suit", suit)
+		rr.set_meta("helmet", helmet)
+		rr.life = lasts
+		if is_instance_valid(fig):
+			rr.dress_as(fig)
+		Effects.gore_burst(world, at + Vector3(0, 1.0, 0), from_dir, 3, 3.0)
+		Effects.blood_pool(world, at, randf_range(0.8, 1.3))
+		if not rr._posed.is_empty():
+			rr.spawn_from(Transform3D(Basis(), at), velocity)
+		else:
+			rr.spawn_standing(feet, velocity)
+		world.add_child(rr)
+		return
 	if amount >= 120.0 and not head:
 		Effects.gib(world, at, velocity + from_dir * 4.0, suit)
 		return

@@ -2427,8 +2427,10 @@ func _fences() -> void:
 	# perimeter was drawn but nothing could touch it, and aircraft flew through
 	# the wire as though it were not there.
 	Obstacles.add_batch(post_mesh, xf, 1.6)
-	add_child(MeshKit.mi(MeshKit.finish(mesh_st,
-		MeshKit.mat(Color(0.36, 0.37, 0.36), 0.95, 0.1)), "FenceMesh"))
+	# one face a panel, so seen from both: from inside the wire it was not there
+	var wire: StandardMaterial3D = MeshKit.mat(Color(0.36, 0.37, 0.36), 0.95, 0.1)
+	wire.cull_mode = BaseMaterial3D.CULL_DISABLED
+	add_child(MeshKit.mi(MeshKit.finish(mesh_st, wire), "FenceMesh"))
 	_stats["fence_posts"] = xf.size()
 
 func _windfarm() -> void:

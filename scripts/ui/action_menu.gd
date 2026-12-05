@@ -128,9 +128,14 @@ func _build_vehicle() -> Array:
 		out.append({"id": "dismount", "label": "Hand over the conn", "note": "U"})
 		return out
 	var tk := vehicle as Tank
-	if tk != null:
+	if tk != null and tk.has_sight():
 		out.append({"id": "sensor", "label": "Commander's sight", "note": "O"})
 	if tk == null:
+		return out
+	if tk.is_civil():
+		# a car: a seat to drive from and a door to get out of
+		out.append({"id": "gunner", "label": "Driver's view", "note": "ON" if tk.gunner else "OFF"})
+		out.append({"id": "dismount", "label": "Get out", "note": "U"})
 		return out
 	out.append({"id": "weapon", "label": "Weapon", "note": tk.weapon_label()})
 	if tk.is_indirect():

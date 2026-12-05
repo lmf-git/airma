@@ -17,6 +17,8 @@ static var all: Array = []
 const SPEED := 1.6              # metres a second
 const DOOR_T := 0.08
 const OPEN_FOR := 4.0           # how long the doors stand open at a floor
+const DOOR_TIME := 1.1          # seconds for the doors to run open or shut
+const LEAF_GAP := 0.01          # between the two leaves where they meet
 
 var shell: BuildingShell
 var shaft: Dictionary
@@ -28,8 +30,15 @@ var target := 0
 ## Which way the next call from inside takes it: up, until it is at the top.
 var going_up := true
 var _ramp := -1
-var _doors: Array = []          # [box id, open]
+var _doors: Array = []          # [box id, open, box out of the way]
 var _door_mesh: Array = []
+## Each floor's two leaves, [left, right], and how far open they are, 0 to 1.
+## They part from the middle and run into the wall either side; the doorway is
+## only clear to walk through once they are most of the way back.
+var _leaves: Array = []
+var _door_t := PackedFloat32Array()
+var _leaf_w := 0.6
+var _leaf_x := true
 var _car: MeshInstance3D
 var _open_t := 0.0
 var _broken := false
@@ -62,13 +71,31 @@ func setup(s: BuildingShell, sh: Dictionary, floors: Array) -> void:
 		var id: int = Obstacles.add_box(s.frame * (mid_l - Vector3(0, size.y * 0.5, 0)),
 			size.x * 0.5, size.y, size.z * 0.5, yaw)
 		s.town._boxes.append(id)
-		_doors.append([id, false])
+		_doors.append([id, false, false])
+		# two leaves meeting in the middle, a thin dark line between them
+		_leaf_x = bool(shell.core["along_x"])
+		_leaf_w = BuildingShell.LIFT_DOOR * 0.5
+		var leaf_size: Vector3 = size
+		if _leaf_x:
+			leaf_size.x = _leaf_w - LEAF_GAP
+		else:
+			leaf_size.z = _leaf_w - LEAF_GAP
 		var st := MeshKit.begin()
-		MeshKit.box(st, size, Vector3.ZERO)
-		var dm := MeshKit.mi(MeshKit.finish(st, dmat), "LiftDoor%d" % k)
+		MeshKit.box(st, leaf_size, Vector3.ZERO)
+		var leaf_mesh: ArrayMesh = MeshKit.finish(st, dmat)
+		var dm := Node3D.new()
+		dm.name = "LiftDoor%d" % k
 		add_child(dm)
 		dm.global_transform = Transform3D(s.frame.basis, s.frame * mid_l)
+		var pair: Array = []
+		for _i in 2:
+			var lm := MeshKit.mi(leaf_mesh, "Leaf")
+			dm.add_child(lm)
+			pair.append(lm)
+		_leaves.append(pair)
 		_door_mesh.append(dm)
+		_door_t.append(0.0)
+		_lay_leaves(k)
 	# the car: a floor, a ceiling and a back wall, lit
 	var cs := MeshKit.begin()
 	var w: float = hw * 2.0
@@ -108,14 +135,49 @@ func _open(k: int, yes: bool) -> void:
 	if bool(d[1]) == yes:
 		return
 	d[1] = yes
-	if not Obstacles.gone(int(d[0])):
-		# down out of the doorway, under the floor, or back up into it
-		Obstacles.move_y(int(d[0]), -(TownSet.DOOR_H + 0.4) if yes else (TownSet.DOOR_H + 0.4))
-	var dm: Node3D = _door_mesh[k]
-	if is_instance_valid(dm):
-		dm.visible = not yes
+	if not yes:
+		# shutting: the doorway is closed at once -- nobody slips through
+		# the closing gap -- and the leaves run in to meet over it
+		_clear_box(k, false)
 	if is_inside_tree():
 		Sfx.play_at(get_tree().current_scene, "click", _centre(float(tops[k])), -8.0, 0.7, 30.0)
+
+## The doorway's box down out of it (clear) or back across it.
+func _clear_box(k: int, clear: bool) -> void:
+	var d: Array = _doors[k]
+	if bool(d[2]) == clear:
+		return
+	d[2] = clear
+	if not Obstacles.gone(int(d[0])):
+		# down out of the doorway, under the floor, or back up into it
+		Obstacles.move_y(int(d[0]), -(TownSet.DOOR_H + 0.4) if clear else (TownSet.DOOR_H + 0.4))
+
+## Each leaf where floor `k`'s doors are: closed they meet in the middle;
+## open each has run its own width into the wall beside the doorway.
+func _lay_leaves(k: int) -> void:
+	var o: float = smoothstep(0.0, 1.0, _door_t[k])
+	var pair: Array = _leaves[k]
+	for i in 2:
+		var side: float = -1.0 if i == 0 else 1.0
+		var at: float = side * _leaf_w * (0.5 + o * 0.98)
+		var lm: Node3D = pair[i]
+		if is_instance_valid(lm):
+			lm.position = Vector3(at, 0, 0) if _leaf_x else Vector3(0, 0, at)
+
+## The doors running towards open or shut.
+func _run_doors(delta: float) -> void:
+	for k in _doors.size():
+		var want: float = 1.0 if bool(_doors[k][1]) else 0.0
+		if _door_t[k] == want:
+			continue
+		_door_t[k] = move_toward(_door_t[k], want, delta / DOOR_TIME)
+		_lay_leaves(k)
+		if want > 0.5 and _door_t[k] > 0.8:
+			_clear_box(k, true)
+
+## The doors at the floor the car is leaving all the way shut.
+func _shut_here() -> bool:
+	return floor_i >= _door_t.size() or _door_t[floor_i] <= 0.0
 
 ## Send it to floor `k`.
 func call_to(k: int) -> void:
@@ -142,8 +204,12 @@ func moving() -> bool:
 func _physics_process(delta: float) -> void:
 	if _broken or tops.is_empty():
 		return
+	_run_doors(delta)
 	var want: float = float(tops[target])
 	if absf(at_y - want) > 0.005:
+		# not until the doors it is leaving have closed behind it
+		if not _shut_here():
+			return
 		at_y = move_toward(at_y, want, SPEED * delta)
 		# set, not moved by the step: a thousand small steps in single
 		# precision left the car's floor centimetres under the landing's

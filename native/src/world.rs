@@ -113,6 +113,12 @@ pub fn on_runway(w: &World, x: f32, z: f32) -> bool {
 // one cell.
 
 pub const ROAD_HALF: f32 = 7.5;
+/// How far either side of a road's or a street's centreline is paved, for a
+/// wheel's grip (`Ground::grip`).
+pub const PAVED_HALF: f32 = 7.5;
+/// The verge past it, over which the grip falls to the field's.
+pub const VERGE_W: f32 = 4.0;
+pub const FIELD_GRIP: f32 = 0.45;
 pub const ROAD_SHOULDER: f32 = 24.0;
 pub const ROAD_FILL_MAX: f32 = 22.0;
 /// How far an embankment's side is graded out, per metre of fill. A fixed 24 m
@@ -870,8 +876,13 @@ impl Ground {
         }
     }
 
-    /// How well a wheel grips here. Mirrors `Sim.surface_grip`: a flight deck
-    /// and an aerodrome's pavement hold, and everything else is a field.
+    /// How well a wheel grips here. Mirrors `Sim.surface_grip`: a flight deck,
+    /// an aerodrome's pavement and the roads and streets hold, and everything
+    /// else is a field.
+    ///
+    /// The roads were left out, so every road in the country gripped like a
+    /// ploughed field: a car on one slid at half the grip it had on the apron
+    /// and was held to two thirds of its speed, which is the off-road figure.
     ///
     /// The script asks the runway of every aerodrome and then the taxiway loop
     /// of every aerodrome; one pass over them answers the same, because any
@@ -897,7 +908,20 @@ impl Ground {
                 return 1.0;                      // the apron between them
             }
         }
-        0.45
+        // the carriageway of any road or street, to its edge, and then the
+        // verge: losing the grip over a few metres rather than at a line,
+        // since a wheel put off the edge at speed halving the grip on that
+        // side in one step was a spin waiting to happen
+        if let Some(sg) = crate::index::segments() {
+            let d = sg.distance(x, z, PAVED_HALF + VERGE_W + 1.0);
+            if d <= PAVED_HALF {
+                return 1.0;
+            }
+            if d < PAVED_HALF + VERGE_W {
+                return 1.0 - (1.0 - FIELD_GRIP) * (d - PAVED_HALF) / VERGE_W;
+            }
+        }
+        FIELD_GRIP
     }
 }
 

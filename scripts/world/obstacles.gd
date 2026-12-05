@@ -99,6 +99,7 @@ static func clear() -> void:
 	edits.clear()
 	edit_base += 1 << 20      # anyone reading starts again
 	_light.clear()
+	_open.clear()
 	_squash.clear()
 	_wear.clear()
 	_rubble_of.clear()
@@ -495,6 +496,17 @@ static func set_light(id: int) -> void:
 static func is_light(id: int) -> bool:
 	return _light.has(id)
 
+## Entries that are a frame round glass: a car's glasshouse. Solid to whatever
+## moves and stands, nothing at all to a round or a line of sight -- what stops
+## a round there is the pane (`TownSet.glass_hit`) and the pillars, and once
+## the pane has gone there is a hole in the car to shoot through. As one box
+## of bodywork the whole cabin stopped rounds that went in one window and out
+## of the other.
+static var _open := {}
+
+static func set_open(id: int) -> void:
+	_open[id] = true
+
 static var seg_id := -1
 static var seg_exit := 1.0
 static var seg_soft := false
@@ -632,6 +644,10 @@ static func segment(from: Vector3, to_in: Vector3) -> float:
 					x1 = minf(x1, maxf(a3, e3))
 					if t0 > t1:
 						continue
+				# asked only of what the line meets, so it costs nothing in
+				# the walk: a glasshouse is no wall
+				if _open.has(id):
+					continue
 				best = t0
 				hit_id = id
 				hit_exit = x1

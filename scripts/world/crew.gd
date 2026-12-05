@@ -489,9 +489,12 @@ func enter_tank(t: Tank) -> void:
 	t.mount(true)
 	world.hud.tank = t
 	world.map.tank = t
-	Sim.report("in the driver's seat — W/S drive, A/D steer, mouse lays the gun", Sim.Ev.INFO)
+	if not t.is_civil():
+		Sim.report("in the driver's seat — W/S drive, A/D steer, mouse lays the gun", Sim.Ev.INFO)
 	# A light 4x4 has no main gun and no coaxial: it has the thing on the roof.
-	if t.vclass() == "lav":
+	if t.is_civil():
+		Sim.report("in the driver's seat — W/S drive, A/D steer, %s brake, U to get out" % Sim.keys.label(&"brakes"), Sim.Ev.INFO)
+	elif t.vclass() == "lav":
 		Sim.report("SPACE roof gun, C sight, U to get out", Sim.Ev.INFO)
 	else:
 		Sim.report("SPACE main gun, V coax, C gunner sight, U to get out", Sim.Ev.INFO)
@@ -500,6 +503,17 @@ func leave_tank() -> void:
 	if not is_instance_valid(world.tank):
 		return
 	var out: Vector3 = world.tank.global_transform * Vector3(-3.4, 0.5, 0.0)
+	if world.tank.is_civil():
+		# out of the driver's door, beside it -- or the other side's, if
+		# the car is up against a wall or another car on this one
+		var bb: AABB = world.tank.bounds
+		for sx in [-1.0, 1.0]:
+			var x: float = (bb.position.x - 0.55) if sx < 0.0 else (bb.end.x + 0.55)
+			var p: Vector3 = world.tank.global_transform * Vector3(x, 0.3, -0.3)
+			p.y = Sim.height_at(p.x, p.z)
+			out = p
+			if Obstacles.blocks(p, 0.3) < 0:
+				break
 	# Off a vehicle riding in a hold: beside it, on the floor of the hold,
 	# and aboard -- not out through the side of the fuselage onto nothing.
 	var in_hold: Node3D = world.tank.hold
@@ -522,7 +536,15 @@ func leave_tank() -> void:
 	world.hud.tank = null
 	world.map.tank = null
 	world.tank = null
+	# U is getting out and getting in: the press that got him out is not
+	# also the one that puts him straight back in
+	Sim.block_until_released([&"interact"])
 	spawn_walker(out)
+	# back in the street fight as its man, with his kit: the one who got in
+	# was put away, and a man nobody had told about the fight was left
+	if is_instance_valid(world.cqb) and is_instance_valid(world.walker):
+		world.cqb.set_player(world.walker)
+		world.cqb.set_away(false)
 	if in_hold != null and is_instance_valid(world.walker):
 		world.walker.enter_frame(in_hold, hold_owner)
 
@@ -649,6 +671,9 @@ func leave_hold_station() -> void:
 	world.on_foot = true
 
 func board(jet: Node) -> void:
+	if is_instance_valid(jet) and jet.has_meta("street_car"):
+		take_street_car(jet as MeshInstance3D)
+		return
 	if jet is Ship:
 		enter_ship(jet as Ship)
 		return
@@ -682,6 +707,31 @@ func board(jet: Node) -> void:
 	if world.player.spec.is_empty():
 		Sim.selected_jet = String(JetSpec.ids()[0])
 	begin_boarding(true)
+
+## Into a car parked in the street: it comes off the street and a driven one
+## of the same style and paint is put where it stood, with him at the wheel.
+func take_street_car(mi: MeshInstance3D) -> void:
+	var got: Array = TownSet.take_car(mi)
+	if got.is_empty() or not VehicleSpec.KINDS.has(String(got[0])):
+		return
+	var xf: Transform3D = got[3]
+	var t := Tank.new()
+	t.paint = got[1]
+	t.faction_look = String(got[2])
+	t.setup(0, String(got[0]))
+	t.name = "Car"
+	world.add_child(t)
+	# facing the way it was parked: the street's car and the driven one both
+	# have their noses down -z
+	var fwd: Vector3 = -xf.basis.z
+	var yaw: float = atan2(-fwd.x, -fwd.z)
+	t.global_transform = Tank.ground_pose(xf.origin, yaw, t.rest_height())
+	t.dismount_requested.connect(leave_tank)
+	world._reset_interp.call_deferred(t)
+	# out of the fight on foot while he drives: the man who got in is put away
+	if is_instance_valid(world.cqb):
+		world.cqb.set_away(true)
+	enter_tank(t)
 
 func on_player_died(_w: Node) -> void:
 	Sim.report("you were shot down", Sim.Ev.BAD)

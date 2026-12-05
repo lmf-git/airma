@@ -80,6 +80,10 @@ func clear_mission() -> void:
 		world.campaign.shut()
 		world.campaign.queue_free()
 	world.campaign = null
+	if is_instance_valid(world.race):
+		world.race.shut()
+		world.race.queue_free()
+	world.race = null
 	CqbMatch.scripted = false
 	CqbMatch.campaign_kit = []
 	# The rocket and its pad go with the mission, and time goes back to normal.

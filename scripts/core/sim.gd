@@ -1463,6 +1463,12 @@ func on_runway(x: float, z: float) -> bool:
 	return false
 
 ## Paved surfaces (runway, taxiway loop, apron) roll better than grass.
+## How far either side of a road's centreline is paved, and the verge past
+## that over which the grip falls to the field's (`world.rs`, which this mirrors).
+const PAVED_HALF := 7.5
+const VERGE_W := 4.0
+const FIELD_GRIP := 0.45
+
 func surface_grip(x: float, z: float) -> float:
 	if deck_height(x, z) > -1e8:
 		return 1.0
@@ -1474,7 +1480,14 @@ func surface_grip(x: float, z: float) -> float:
 			return 1.0
 		if absf(l.y) <= 1560.0 and absf(l.x) <= 95.0:
 			return 1.0
-	return 0.45
+	# the carriageway of any road or street (`Ground::grip`, which this mirrors)
+	if roads != null and roads.segments_indexed > 0:
+		var d: float = native.road_distance_at(x, z, PAVED_HALF + VERGE_W + 1.0)
+		if d <= PAVED_HALF:
+			return 1.0
+		if d < PAVED_HALF + VERGE_W:
+			return 1.0 - (1.0 - FIELD_GRIP) * (d - PAVED_HALF) / VERGE_W
+	return FIELD_GRIP
 
 ## Ground, slope and grip under a set of wheels at once: five numbers each --
 ## the height, the three of the normal, and the grip -- in the order they came

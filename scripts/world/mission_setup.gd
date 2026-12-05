@@ -229,7 +229,10 @@ func setup_carrier_approach() -> void:
 	Sim.report("Carrier three miles. Hook is down, aim for the two wire.", Sim.Ev.INFO)
 	Sim.report("TAB opens aircraft actions if you need to reset anything.", Sim.Ev.INFO)
 
-func setup_ramp() -> void:
+## `quiet` is the race: the flight line and the car, and nothing else -- no
+## vehicle park (whose ASAT launcher put a constellation up) and nobody's kit
+## abroad (which stood a hostile SAM site in range of the course).
+func setup_ramp(quiet := false) -> void:
 	var row := [["f22", -150.0], ["f35", -220.0], ["f16", -290.0], ["f15", -360.0]]
 	var idx := 0
 	for i in row.size():
@@ -283,9 +286,12 @@ func setup_ramp() -> void:
 		var f := String(VehicleSpec.KINDS[k].get("faction", ""))
 		if f == mine:
 			garage.append(String(k))
-		elif f != "":
+		elif f != "" and not bool(VehicleSpec.KINDS[k].get("civil", false)):
 			abroad.append(String(k))
 	var lot: Array[Tank] = []
+	if quiet:
+		garage.clear()
+		abroad.clear()
 	for i in garage.size():
 		# Twenty-four metres apart, not fifteen: an ASAT launcher is over
 		# fourteen metres long and a Patriot not much less, so at the old
@@ -293,7 +299,8 @@ func setup_ramp() -> void:
 		lot.append(world._spawn_tank(Vector3(196.0, 0, -424.0 - i * 24.0),
 			deg_to_rad(-90.0), 0, garage[i]))
 	_apron_count = garage.size()
-	deploy_abroad(abroad)
+	if not abroad.is_empty():
+		deploy_abroad(abroad)
 	# Stand clear of the nose, however big the aeroplane is. A fixed fourteen
 	# metres to the side is outside an F-22 and inside an AC-130's wing.
 	var nose: float = maxf(absf(world.player.bounds.position.z), absf(world.player.bounds.end.z))

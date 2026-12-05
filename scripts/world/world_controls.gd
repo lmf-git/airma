@@ -65,6 +65,10 @@ func do_action(id: String) -> void:
 		"sensor":
 			# Armour has a commander's sight too. This only ever opened for a
 			# ship, so a tank crew had a sensor page they could never reach.
+			if is_instance_valid(world.tank) and not world.tank.has_sight():
+				Sim.report("no sight to look through in a %s" % world.tank.display_name().to_lower(),
+					Sim.Ev.INFO)
+				return
 			if is_instance_valid(world.ship) or is_instance_valid(world.tank) or world.crew.at_conn():
 				var mount: Node3D = world.tank
 				if is_instance_valid(world.ship):
@@ -92,7 +96,10 @@ func do_action(id: String) -> void:
 				world.crew.leave_ship()
 				return
 			if is_instance_valid(world.tank):
-				world.crew.leave_tank()
+				if world.tank.may_get_out():
+					world.crew.leave_tank()
+				else:
+					Sim.report("slow down to get out", Sim.Ev.INFO)
 				return
 			if world.crew.at_conn():
 				world.actions.close()

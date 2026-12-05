@@ -360,6 +360,8 @@ func tick_after_street(delta: float) -> void:
 	infantry_tests.tick_rag_stress()
 	infantry_tests.tick_rag_pop()
 	infantry_tests.tick_glass_test()
+	infantry_tests.tick_drive_test()
+	infantry_tests.tick_race_test()
 	infantry_tests.tick_ride_death()
 	infantry_tests.tick_gib()
 	infantry_tests.tick_round()

@@ -93,6 +93,22 @@ func parse_arg(a: String) -> bool:
 	elif a == "--glasstest":
 		_glass_test = true
 		world.street_fight.skip_deploy = true
+	elif a == "--racetest":
+		_race_test = true
+	elif a == "--railtest":
+		_race_test = true
+		_rail_test = true
+	elif a == "--raceself":
+		_race_test = true
+		_race_self = true
+	elif a == "--runovertest":
+		_drive_test = true
+		_runover = true
+	elif a == "--turntest":
+		_turn_test = true
+	elif a == "--drivetest":
+		_drive_test = true
+		world.street_fight.skip_deploy = true
 	elif a == "--carstest":
 		_car_test = true
 		world.street_fight.skip_deploy = true
@@ -5322,6 +5338,548 @@ func _run_glass_test() -> void:
 			bad.append("%s not broken" % shot[0])
 	world.obstacles.unpin()
 	print("[glass] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad.slice(0, 6))))
+	world.get_tree().quit()
+#endregion
+
+#region race
+## --racetest (with --preset=race): the course is laid, the others drive it
+## ring to ring, and somebody gets to the finish.
+var _race_test := false
+## --raceself: your car driven round by the race's own driver, measuring how
+## it holds the road -- slip, wheels off the ground, and the body in the ground.
+var _race_self := false
+## --railtest (--preset=race): a car driven at the side of a bridge stays on it.
+var _rail_test := false
+
+func tick_race_test() -> void:
+	if not _race_test or not is_instance_valid(world.race) or world.race.racers.is_empty():
+		return
+	_race_test = false
+	_run_race_test()
+
+func _rail_drive(rc: Race) -> void:
+	var tk: Tank = rc.me
+	var bad: Array = []
+	# the middle of the highest stretch of deck on the course
+	var best_i := -1
+	var best_h := 0.0
+	for i in rc.course.size():
+		var p: Vector3 = rc.course[i]
+		var h: float = p.y - Sim.height_at(p.x, p.z)
+		if h > best_h and Sim.roads.deck_side(p.x, p.z, p.y) != Vector3.INF:
+			best_h = h
+			best_i = i
+	if best_i < 0:
+		print("[rail] RESULT: FAILED -- no deck on the course")
+		world.get_tree().quit()
+		return
+	while rc.t < 0.2:
+		await world.get_tree().physics_frame
+	for side in [1.0, -1.0]:
+		var p: Vector3 = rc.course[best_i]
+		var dir: Vector3 = rc._dir_at(best_i)
+		var rt := Vector3(-dir.z, 0.0, dir.x)
+		# aimed fifty degrees off the line at the side, at speed
+		var aim: Vector3 = (dir + rt * side * 1.2).normalized()
+		# on the deck: `ground_pose` puts it on the field, in the valley under it
+		tk.global_transform = Transform3D(Basis(Vector3.UP, atan2(-aim.x, -aim.z)),
+			p - rt * side * 3.0 + Vector3(0, tk.rest_height() + 0.05, 0))
+		tk.linear_velocity = aim * 25.0
+		tk.angular_velocity = Vector3.ZERO
+		tk.reset_physics_interpolation()
+		print("[rail] put at %s, course point %s" % [str(tk.global_position), str(p)])
+		Input.action_press(&"pitch_down")
+		var worst := 0.0
+		for k in Engine.physics_ticks_per_second * 3:
+			await world.get_tree().physics_frame
+			var q: Vector3 = tk.global_position
+			var ds: Vector3 = Sim.roads.deck_side(q.x, q.z, q.y)
+			if k < 6 or ds == Vector3.INF:
+				print("[rail]   tick %d at %s, deck side %s, floor %.2f, ground %.1f" % [k, str(q), str(ds),
+					Sim.roads.bridge_floor(q.x, q.z, q.y + 1.0), Sim.height_at(q.x, q.z)])
+			if ds == Vector3.INF:
+				worst = 99.0
+				break
+			worst = maxf(worst, ds.z)
+		Input.action_release(&"pitch_down")
+		var q2: Vector3 = tk.global_position
+		print("[rail] at the %s parapet, %.0f m up: furthest out %.1f m from the middle, %.0f km/h after, %.1f m over the deck" % [
+			"right" if side > 0.0 else "left", best_h, worst, tk.speed * 3.6,
+			q2.y - Sim.roads.bridge_floor(q2.x, q2.z, q2.y + 1.0)])
+		if worst > 8.5:
+			bad.append("went off the %s side" % ("right" if side > 0.0 else "left"))
+	print("[rail] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+
+func _race_self_drive(rc: Race) -> void:
+	var tk: Tank = rc.me
+	tk.scripted = true
+	rc.autopilot = true
+	for r in rc.racers:
+		if r["tank"] == tk:
+			r["at"] = 2
+			r["skill"] = 1.0
+			r["stuck"] = 0.0
+	var slip_max := 0.0
+	var slip_sum := 0.0
+	var n := 0
+	var dug_max := 0.0
+	var dug_n := 0
+	var air_n := 0
+	var yaw_max := 0.0
+	var t0 := Time.get_ticks_msec()
+	var last := -100.0
+	var b: AABB = tk.bounds
+	var low: float = tk._wheel_r * 0.6
+	var probes: Array = [Vector3(b.position.x, low, b.position.z), Vector3(b.end.x, low, b.position.z),
+		Vector3(b.position.x, low, b.end.z), Vector3(b.end.x, low, b.end.z),
+		Vector3(0, low, b.position.z), Vector3(0, low, b.end.z), Vector3(0, low * 0.8, 0)]
+	while Time.get_ticks_msec() - t0 < 240000 and is_instance_valid(rc):
+		await world.get_tree().physics_frame
+		if rc.t < 0.5:
+			continue
+		var me_r: Dictionary = {}
+		for r in rc.racers:
+			if r["tank"] == tk:
+				me_r = r
+		if float(me_r.get("done", INF)) != INF:
+			break
+		if tk.linear_velocity.length() > 8.0:
+			var sl: float = _slip_deg(tk)
+			slip_max = maxf(slip_max, sl)
+			slip_sum += sl
+			n += 1
+			yaw_max = maxf(yaw_max, absf(rad_to_deg(tk.angular_velocity.y)))
+		var any_down := false
+		for i in tk._w_comp.size():
+			if tk._w_comp[i] > 0.0:
+				any_down = true
+		if not any_down:
+			air_n += 1
+			if air_n % 120 == 1:
+				var gp: Vector3 = tk.global_position
+				print("[race]   airborne at %s, %.0f km/h, %.2f m over the ground, vy %.1f, deck %s" % [str(gp.round()),
+					tk.speed * 3.6, gp.y - Sim.height_at(gp.x, gp.z), tk.linear_velocity.y,
+					str(Sim.roads.bridge_floor(gp.x, gp.z, gp.y + 0.5))])
+				print("[race]     comp %s, wheels y %s" % [str(tk._w_comp), str(tk._w_wp)])
+		var worst := 0.0
+		for pr in probes:
+			var wp: Vector3 = tk.global_transform * (pr as Vector3)
+			var gy: float = Sim.height_at(wp.x, wp.z)
+			gy = maxf(gy, Sim.roads.bridge_floor(wp.x, wp.z, wp.y + 0.5))
+			worst = maxf(worst, gy - wp.y)
+		if worst > 0.05:
+			dug_n += 1
+			if dug_n % 20 == 1:
+				print("[race]   body %.2f m into the ground at %s, %.0f km/h, pitch %.1f deg" % [worst,
+					str(tk.global_position.round()), tk.speed * 3.6, rad_to_deg(tk.rotation.x)])
+		if tk.linear_velocity.length() > 8.0 and _slip_deg(tk) > 20.0 and int(Time.get_ticks_msec() / 250.0) % 8 == 0 and Engine.get_physics_frames() % 30 == 0:
+			var near_v := ""
+			for v in world.get_tree().get_nodes_in_group("vehicles"):
+				if v != tk and is_instance_valid(v) and (v as Node3D).global_position.distance_to(tk.global_position) < 12.0:
+					near_v += "%s %s %.1f m; " % [v.name, String(v.get("kind")), (v as Node3D).global_position.distance_to(tk.global_position)]
+			var oid: int = Obstacles.hit(tk.global_position + Vector3(0, 0.8, 0), 2.0)
+			print("[race]   sliding %.0f deg at %s, %.0f km/h, steer %.2f, yaw %.0f; near: %s obstacle %d %s; ground %.2f" % [
+				_slip_deg(tk), str(tk.global_position.round()), tk.speed * 3.6, tk.in_steer,
+				rad_to_deg(tk.angular_velocity.y), near_v, oid,
+				str(Obstacles._ent[oid]) if oid >= 0 and oid < Obstacles._ent.size() else "",
+				tk.global_position.y - Sim.height_at(tk.global_position.x, tk.global_position.z)])
+			print("[race]     grip %.2f, %.1f m off the road's centreline, gear %d, throttle %.2f, brake %s" % [
+				Sim.surface_grip(tk.global_position.x, tk.global_position.z),
+				Sim.roads.road_distance(tk.global_position.x, tk.global_position.z), tk.gear + 1,
+				tk.in_throttle, str(tk.in_brake)])
+		dug_max = maxf(dug_max, worst)
+		if rc.t - last >= 10.0:
+			last = rc.t
+			print("[race] self t %.0f: cp %d, %.0f km/h, slip %.1f, body under ground %.2f m" % [rc.t,
+				int(me_r.get("cp", 0)), tk.speed * 3.6, _slip_deg(tk), worst])
+	print("[race] self: slip most %.1f deg, mean %.2f deg; yaw rate most %.0f deg/s; all four off the ground %d ticks; body in the ground %d ticks, deepest %.2f m; time %s" % [
+		slip_max, slip_sum / maxf(float(n), 1.0), yaw_max, air_n, dug_n, dug_max, Race._clock(rc.t)])
+	print("[race] RESULT: %s" % ("ok" if dug_max < 0.15 and slip_max < 15.0 else "FAILED"))
+	world.get_tree().quit()
+
+func _run_race_test() -> void:
+	var rc: Race = world.race
+	var bad: Array = []
+	print("[race] course %.0f m, %d stations, %d rings, %d racers, start at %s" % [rc._course_len(),
+		rc.course.size(), rc.checkpoints.size(), rc.racers.size(), str(rc.course[0].round())])
+	if rc.checkpoints.size() < 3:
+		bad.append("a course of %d rings" % rc.checkpoints.size())
+	for ci in rc.checkpoints.size():
+		var cpp: Vector3 = rc.course[rc.checkpoints[ci]]
+		print("[race]   ring %d at %s, ground %.1f" % [ci, str(cpp.round()), Sim.height_at(cpp.x, cpp.z)])
+	# what else is about: a race has no threats in it
+	for k in 120:
+		await world.get_tree().physics_frame
+	var census := {}
+	for n in world.get_tree().get_nodes_in_group("hittable"):
+		var nd := n as Node3D
+		if nd == null or not nd.is_inside_tree():
+			continue
+		var tm: int = int(nd.get("team")) if nd.get("team") != null else -9
+		var key := "%s team %d" % [nd.get_class() if nd.get_script() == null else String(nd.get_script().get_global_name()), tm]
+		if nd.global_position.distance_to(rc.me.global_position) < 6000.0:
+			census[key] = int(census.get(key, 0)) + 1
+	census["satellites"] = world.get_tree().get_nodes_in_group("satellites").size()
+	var shown := 0
+	for n in rc._props:
+		if is_instance_valid(n) and n is Tank and not (n as Node).is_in_group("no_lock"):
+			shown += 1
+	census["roadside armour marked as contacts"] = shown
+	print("[race] about: %s" % str(census))
+	if _race_self:
+		await _race_self_drive(rc)
+		return
+	if _rail_test:
+		await _rail_drive(rc)
+		return
+	var t0 := Time.get_ticks_msec()
+	var last_print := -100.0
+	while Time.get_ticks_msec() - t0 < 300000:
+		await world.get_tree().physics_frame
+		if not is_instance_valid(rc):
+			break
+		if rc.t - last_print >= 15.0:
+			last_print = rc.t
+			var row: Array = []
+			for r in rc.racers:
+				var tk: Tank = r["tank"]
+				row.append("%s cp %d %.0f m/s%s" % [String(r["name"]), int(r["cp"]),
+					tk.linear_velocity.length() if is_instance_valid(tk) else -1.0,
+					" DONE %s" % Race._clock(float(r["done"])) if float(r["done"]) != INF else ""])
+			print("[race] t %.0f  %s" % [rc.t, ", ".join(row)])
+		var all_done := true
+		for r in rc.racers:
+			if r["tank"] != rc.me and float(r["done"]) == INF:
+				all_done = false
+		if all_done:
+			break
+	var done := 0
+	for r in rc.racers:
+		if r["tank"] != rc.me and float(r["done"]) != INF:
+			done += 1
+	print("[race] %d of %d others finished" % [done, rc.racers.size() - 1])
+	if done == 0:
+		bad.append("none of the others finished")
+	print("[race] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+#endregion
+
+#region drive
+## --drivetest: a car parked in the street is got into with U, driven, and got
+## out of with U: he is put down beside it, and it no longer answers the keys.
+var _drive_test := false
+
+func tick_drive_test() -> void:
+	if not _drive_test:
+		return
+	# picked off the menu, out of town: already in it
+	if is_instance_valid(world.tank) and not is_instance_valid(world.cqb):
+		_drive_test = false
+		if _turn_test:
+			_run_turn(world.tank)
+		elif _runover:
+			_run_runover(world.tank)
+		else:
+			_run_drive_out(world.tank, [])
+		return
+	if not is_instance_valid(world.cqb) or not is_instance_valid(world.walker):
+		return
+	_drive_test = false
+	_run_drive_test()
+
+var _runover := false
+## --turntest (with --drivetest): the turning circle on full lock at steady
+## speeds, out on the apron.
+var _turn_test := false
+
+func _run_turn(tk: Tank) -> void:
+	for k in 120:
+		await world.get_tree().physics_frame
+	tk.scripted = true
+	var grass: Vector3 = tk.global_position
+	var bad: Array = []
+	for surf in ["tarmac", "grass"]:
+		# the apron, clear of the flight line, or the field beside it
+		var spot: Vector3 = Vector3(30.0, 0.0, -700.0) if surf == "tarmac" else grass
+		spot.y = Sim.height_at(spot.x, spot.z)
+		print("[turn] on %s (grip %.2f)" % [surf, Sim.surface_grip(spot.x, spot.z)])
+		for want in [3.0, 6.0, 10.0, 15.0, 20.0, 28.0]:
+			var row: Array = await _turn_at(tk, spot, want)
+			print("[turn]   %.0f km/h: radius %.1f m, %.2f g, wheel %.1f deg, slip %.1f deg" % row)
+			# at walking pace on full lock the middle of the car runs at an
+			# angle to where it points -- the back wheels cut inside the front
+			# -- which is the geometry, not a slide
+			if float(row[0]) > 25.0 and float(row[4]) > 12.0:
+				bad.append("%.0f deg of slip at %.0f km/h on %s" % [row[4], row[0], surf])
+	print("[turn] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + "; ".join(bad)))
+	world.get_tree().quit()
+
+## Up to `want` m/s from a standstill at `spot`, then full lock held at that
+## speed: [km/h, radius, g, road wheel angle, most slip].
+func _turn_at(tk: Tank, spot: Vector3, want: float) -> Array:
+	tk.global_transform = Tank.ground_pose(spot, 0.0, tk.rest_height())
+	tk.linear_velocity = Vector3.ZERO
+	tk.angular_velocity = Vector3.ZERO
+	tk.reset_physics_interpolation()
+	tk.in_steer = 0.0
+	tk.in_throttle = 0.0
+	for k in 30:
+		await world.get_tree().physics_frame
+	var t0 := 0
+	while absf(tk.speed - want) > 0.5 and t0 < 1200:
+		tk.in_throttle = clampf((want - tk.speed) * 0.5, -1.0, 1.0)
+		tk.in_brake = tk.speed > want + 2.0
+		await world.get_tree().physics_frame
+		t0 += 1
+	tk.in_brake = false
+	var yaw_sum := 0.0
+	var v_sum := 0.0
+	var slip_max := 0.0
+	var n := 0
+	for k in Engine.physics_ticks_per_second * 4:
+		tk.in_steer = 1.0
+		tk.in_throttle = clampf((want - tk.speed) * 0.6 + 0.15, 0.0, 1.0)
+		await world.get_tree().physics_frame
+		if k > Engine.physics_ticks_per_second * 2:
+			yaw_sum += absf(tk.angular_velocity.y)
+			v_sum += tk.linear_velocity.length()
+			slip_max = maxf(slip_max, _slip_deg(tk))
+			n += 1
+	var w: float = yaw_sum / maxf(float(n), 1.0)
+	var v: float = v_sum / maxf(float(n), 1.0)
+	return [v * 3.6, v / maxf(w, 0.001), v * w / 9.81, rad_to_deg(absf(tk._steer)), slip_max]
+
+## --runovertest: a man standing on the apron, a car at 20 m/s into him. He
+## is killed, falls as a whole body (not in pieces), and is thrown the way
+## the car was going at about its speed.
+func _run_runover(tk: Tank) -> void:
+	var bad: Array = []
+	for k in 120:
+		await world.get_tree().physics_frame
+	var fwd: Vector3 = -tk.global_transform.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	var s := Soldier.new()
+	s.team = 1
+	s.kit = "ak"
+	s.callsign = "Target"
+	s.name = "Target"
+	world.add_child(s)
+	var at: Vector3 = tk.global_position + fwd * 45.0
+	at.y = Sim.height_at(at.x, at.z)
+	s.global_position = at
+	await world.get_tree().physics_frame
+	# stood still where he is put: nothing of his own moves him
+	s.set_physics_process(false)
+	s.set_process(false)
+	var rag_before: int = Ragdoll.live.size()
+	tk.linear_velocity = fwd * 20.0
+	Input.action_press(&"pitch_down")
+	var hit_v := Vector3.ZERO
+	for k in Engine.physics_ticks_per_second * 4:
+		await world.get_tree().physics_frame
+		if not s.alive:
+			hit_v = tk.linear_velocity
+			break
+	Input.action_release(&"pitch_down")
+	print("[runover] car at %.1f m/s, man %s" % [hit_v.length() if hit_v != Vector3.ZERO
+		else tk.linear_velocity.length(), "dead" if not s.alive else "STILL STANDING"])
+	if s.alive:
+		bad.append("he was not killed")
+	for k in 6:
+		await world.get_tree().physics_frame
+	var rd: Ragdoll = null
+	for r in Ragdoll.live:
+		if is_instance_valid(r) and (r as Node3D).global_position.distance_to(at) < 30.0:
+			rd = r
+	if Ragdoll.live.size() <= rag_before or rd == null:
+		bad.append("no body fell (in pieces, or nothing)")
+	else:
+		var v := Vector3.ZERO
+		var n := 0
+		for b in rd.bodies.values():
+			if b is RigidBody3D:
+				v += (b as RigidBody3D).linear_velocity
+				n += 1
+		v /= maxf(float(n), 1.0)
+		var along: float = v.dot(hit_v.normalized()) if hit_v != Vector3.ZERO else 0.0
+		print("[runover] body: %d parts, moving %.1f m/s, %.1f m/s of it the car's way, %.1f m/s up" % [
+			n, v.length(), along, v.y])
+		if along < 0.5 * hit_v.length():
+			bad.append("thrown at %.1f m/s, not the car's %.1f" % [along, hit_v.length()])
+		var p0: Vector3 = _rag_mid(rd)
+		for k in Engine.physics_ticks_per_second:
+			await world.get_tree().physics_frame
+		if is_instance_valid(rd):
+			print("[runover] a second later the body is %.1f m on" % p0.distance_to(_rag_mid(rd)))
+	print("[runover] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
+	world.get_tree().quit()
+
+func _rag_mid(rd: Ragdoll) -> Vector3:
+	var p := Vector3.ZERO
+	var n := 0
+	for b in rd.bodies.values():
+		if b is Node3D:
+			p += (b as Node3D).global_position
+			n += 1
+	return p / maxf(float(n), 1.0)
+
+## How far off its heading `tk` is travelling, in degrees.
+func _slip_deg(tk: Tank) -> float:
+	var v := Vector3(tk.linear_velocity.x, 0.0, tk.linear_velocity.z)
+	if v.length() < 1.0:
+		return 0.0
+	var f: Vector3 = -tk.global_transform.basis.z
+	f.y = 0.0
+	return rad_to_deg(f.normalized().angle_to(v.normalized()))
+
+func _tap(a: StringName) -> void:
+	Sim._taps[a] = Time.get_ticks_msec()
+
+func _run_drive_test() -> void:
+	var bad: Array = []
+	for k in 240:
+		await world.get_tree().physics_frame
+	CqbMatch.scripted = true
+	var car: MeshInstance3D = null
+	for t in TownSet.live:
+		for mi in t._cars:
+			if TownSet._drivable(mi):
+				car = mi
+				break
+	if car == null:
+		print("[drive] RESULT: FAILED -- no parked car")
+		world.get_tree().quit()
+		return
+	var w: Walker = world.walker
+	var side: Vector3 = car.global_transform.basis.x.normalized()
+	w.global_position = car.global_position + side * 1.5
+	w.reset_physics_interpolation()
+	for k in 10:
+		await world.get_tree().physics_frame
+	print("[drive] walker beside a car: target %s" % str(w.target_jet))
+	if w.target_jet != car:
+		bad.append("the parked car is not what U gets into")
+	_tap(&"interact")
+	for k in 30:
+		await world.get_tree().physics_frame
+	var tk: Tank = world.tank
+	if not is_instance_valid(tk) or not tk.is_civil():
+		print("[drive] RESULT: FAILED -- not in a car (on foot %s)" % world.on_foot)
+		world.get_tree().quit()
+		return
+	print("[drive] in the %s, glass panes left on the street car: %s" % [tk.display_name(),
+		str(is_instance_valid(car))])
+	_run_drive_out(tk, bad)
+
+## Drive `tk` off, get out with U, and see where he is and whether it still drives.
+func _run_drive_out(tk: Tank, bad: Array) -> void:
+	for k in 60:
+		await world.get_tree().physics_frame
+	# drive off down the street for two seconds
+	var a0: Vector3 = tk.global_position
+	Input.action_press(&"pitch_down")
+	for k in Engine.physics_ticks_per_second * 2:
+		await world.get_tree().physics_frame
+	Input.action_release(&"pitch_down")
+	print("[drive] drove %.1f m, %.1f m/s" % [tk.global_position.distance_to(a0), tk.linear_velocity.length()])
+	if tk.global_position.distance_to(a0) < 3.0:
+		bad.append("it did not drive")
+	if not is_instance_valid(world.cqb):
+		# out in the open: how it corners -- the angle between where it points
+		# and where it is going, through a hard turn and out of it
+		Input.action_press(&"pitch_down")
+		# through the gears: 0-100 km/h and each change on the way
+		var gear_was: int = tk.gear
+		var t100 := -1.0
+		for k in Engine.physics_ticks_per_second * 3:
+			await world.get_tree().physics_frame
+			var tt: float = float(k) / Engine.physics_ticks_per_second
+			if tk.gear != gear_was:
+				print("[drive]   %.2f s: gear %d -> %d at %.0f km/h" % [tt, gear_was + 1, tk.gear + 1, tk.speed * 3.6])
+				gear_was = tk.gear
+			if t100 < 0.0 and tk.speed * 3.6 >= 100.0:
+				t100 = tt
+			if k % 30 == 0:
+				print("[drive]   %.2f s: %3.0f km/h, gear %d, %4.0f rpm" % [tt, tk.speed * 3.6, tk.gear + 1, tk.rpm])
+		print("[drive] 0-100 km/h: %s" % ("%.1f s" % t100 if t100 >= 0.0 else "not in 3 s"))
+		var slip_max := 0.0
+		Input.action_press(&"roll_right")
+		for k in Engine.physics_ticks_per_second * 3:
+			await world.get_tree().physics_frame
+			slip_max = maxf(slip_max, _slip_deg(tk))
+			if k % 40 == 0:
+				print("[drive]   turning: %.1f m/s, slip %.1f deg, yaw rate %.0f deg/s, steer %.1f deg" % [
+					tk.linear_velocity.length(), _slip_deg(tk), rad_to_deg(tk.angular_velocity.y),
+					rad_to_deg(tk._steer)])
+		Input.action_release(&"roll_right")
+		for k in Engine.physics_ticks_per_second * 2:
+			await world.get_tree().physics_frame
+			if k % 30 == 0:
+				print("[drive]   wheel straight: %.1f m/s, slip %.1f deg, yaw rate %.0f deg/s" % [
+					tk.linear_velocity.length(), _slip_deg(tk), rad_to_deg(tk.angular_velocity.y)])
+		print("[drive] most slip in the turn %.1f deg" % slip_max)
+		# a slalom at speed, then braking hard in a turn: where a car that is
+		# too eager to spin lets go
+		var sl_max := 0.0
+		var yaw_max := 0.0
+		for leg in 6:
+			var key: StringName = &"roll_right" if leg % 2 == 0 else &"roll_left"
+			Input.action_press(key)
+			for k in int(Engine.physics_ticks_per_second * 0.8):
+				await world.get_tree().physics_frame
+				sl_max = maxf(sl_max, _slip_deg(tk))
+				yaw_max = maxf(yaw_max, absf(rad_to_deg(tk.angular_velocity.y)))
+			Input.action_release(key)
+		print("[drive] slalom at %.0f km/h: most slip %.1f deg, most yaw rate %.0f deg/s" % [
+			tk.speed * 3.6, sl_max, yaw_max])
+		Input.action_release(&"pitch_down")
+		Input.action_press(&"roll_right")
+		Input.action_press(&"pitch_up")
+		var br_max := 0.0
+		for k in Engine.physics_ticks_per_second * 2:
+			await world.get_tree().physics_frame
+			br_max = maxf(br_max, _slip_deg(tk))
+		Input.action_release(&"pitch_up")
+		Input.action_release(&"roll_right")
+		print("[drive] braking in a turn: most slip %.1f deg, %.0f km/h at the end" % [br_max, tk.speed * 3.6])
+		if sl_max > 12.0 or br_max > 15.0:
+			bad.append("it slides: %.0f deg in the slalom, %.0f braking in a turn" % [sl_max, br_max])
+	# U at speed is refused; braked to a stop it is not
+	_tap(&"interact")
+	for k in 10:
+		await world.get_tree().physics_frame
+	if world.on_foot:
+		bad.append("got out at %.0f m/s" % tk.linear_velocity.length())
+	Input.action_press(&"brakes")
+	for k in Engine.physics_ticks_per_second * 8:
+		await world.get_tree().physics_frame
+		if tk.linear_velocity.length() < 1.0:
+			break
+	Input.action_release(&"brakes")
+	_tap(&"interact")
+	for k in 30:
+		await world.get_tree().physics_frame
+	var w2: Walker = world.walker
+	if not world.on_foot or not is_instance_valid(w2):
+		bad.append("not on foot after U")
+	else:
+		var off: float = w2.global_position.distance_to(tk.global_position)
+		print("[drive] out: %.1f m from the car, occupied %s, world.tank %s, his view %s, car's view %s" % [
+			off, tk.occupied, str(world.tank), w2.cam.current, tk.cam.current])
+		if off > 5.0:
+			bad.append("put down %.0f m from the car" % off)
+	var a1: Vector3 = tk.global_position
+	Input.action_press(&"pitch_down")
+	for k in Engine.physics_ticks_per_second:
+		await world.get_tree().physics_frame
+	Input.action_release(&"pitch_down")
+	var moved: float = tk.global_position.distance_to(a1)
+	print("[drive] with him out and W held, the car moved %.1f m" % moved)
+	if moved > 0.5:
+		bad.append("the car still drives with him on foot")
+	print("[drive] RESULT: %s" % ("ok" if bad.is_empty() else "FAILED -- " + ", ".join(bad)))
 	world.get_tree().quit()
 #endregion
 

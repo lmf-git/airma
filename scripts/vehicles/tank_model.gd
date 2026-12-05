@@ -246,6 +246,9 @@ func _build_light_chassis(st: SurfaceTool, body: Material, dark: Material) -> vo
 	if String(ch.get("mount", "")) == "quad":
 		_build_quad(st, body, dark, ch)
 		return
+	if String(ch.get("mount", "")) == "car":
+		_build_car(ch)
+		return
 	var ln: float = float(ch.get("len", 4.9))
 	var wd: float = float(ch.get("wide", 2.2))
 	var ht: float = float(ch.get("tall", 1.42))
@@ -420,6 +423,83 @@ func _build_light_chassis(st: SurfaceTool, body: Material, dark: Material) -> vo
 		MeshKit.mat(Color(0.10, 0.10, 0.11), 0.85, 0.25)), "Gun"))
 	tank._muzzle = Node3D.new()
 	tank._muzzle.position = Vector3(0, 0, -0.95)
+	tank._mantlet.add_child(tank._muzzle)
+
+# --------------------------------------------------------------------------
+## A civilian car: the street's own (`StreetCars.car`) with its wheels left
+## off it and put on as the 4x4s' are, on coils that steer, its glass hung in
+## it, and a driver and passenger behind that. No gun: the turret and muzzle
+## are only there because everything that lays and looks reads them.
+func _build_car(ch: Dictionary) -> void:
+	var kd: Dictionary = VehicleSpec.KINDS[tank.kind]
+	var style: String = String(kd.get("style", "saloon"))
+	var paint: Color = tank.paint if tank.paint.a > 0.0 else Color(kd["hull"])
+	var d: Dictionary = StreetCars.dims(style)
+	var wb: float = float(ch.get("wb", d["wb"]))
+	var tk: float = float(ch.get("track", float(d["w"]) * 0.5 - 0.11))
+	var wr: float = float(ch.get("r", d["r"]))
+	# the street's mesh has its axles 5 cm forward of the middle: moved back
+	# so they sit over the wheels the suspension carries
+	var shift := Vector3(0, 0, 0.05)
+	var bmi := MeshKit.mi(StreetCars.car(style, paint, tank.faction_look, false), "Chassis")
+	bmi.position = shift
+	tank.add_child(bmi)
+	var quads: Array = StreetCars.glazing(style)
+	for i in quads.size():
+		var g := MeshInstance3D.new()
+		g.name = "Glass"
+		g.mesh = StreetCars.pane_mesh("%s|%d" % [style, i], quads[i])
+		g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		g.position = shift
+		tank.add_child(g)
+	var belt: float = d["belt"]
+	var cab_z: float = (float(d["ws1"]) + float(d["rs1"])) * 0.5
+	# which side he sits: on the right in Britain, as the street car has it
+	var drv: float = 1.0 if tank.faction_look == "uk" else -1.0
+	var sxw: float = float(d["w"]) * 0.5 * 0.48
+	var at: Array = StreetCars.steering.get("%s|%s" % [style, tank.faction_look], [])
+	# the driver's eyes: on his side, under the roof, behind the wheel
+	var eye_z: float = (float(at[2]) + 0.02) if at.size() > 2 else float(d["ws1"]) + 0.62
+	tank.eye_local = Vector3(drv * sxw, float(d["roof"]) - 0.30, eye_z) + shift
+	if at.size() > 3:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash(tank.name) ^ hash(paint.to_html())
+		var shirt: Color = [Color(0.88, 0.89, 0.91), Color(0.20, 0.27, 0.45), Color(0.15, 0.15, 0.16),
+			Color(0.55, 0.20, 0.18), Color(0.35, 0.42, 0.30)][rng.randi() % 5]
+		var skin: Color = [Color(0.86, 0.68, 0.56), Color(0.70, 0.52, 0.40),
+			Color(0.48, 0.33, 0.24)][rng.randi() % 3]
+		tank.cockpit = CarCockpit.make(tank, at, drv, shift, sxw, shirt, skin)
+		tank.add_child(tank.cockpit)
+	for side in [drv, -drv]:
+		var fig: Node3D = FlightDeck.crew_figure("airline", 1.0, hash(tank.kind) + int(side))
+		fig.position = Vector3(side * float(d["w"]) * 0.22, belt - 0.42, float(d["ws1"]) + 0.55) + shift
+		fig.visible = false
+		tank.add_child(fig)
+		tank.crew.append({"node": fig, "alive": true})
+	for sx in [-1.0, 1.0]:
+		for zz in [-wb * 0.5, wb * 0.5]:
+			var w := Node3D.new()
+			w.position = Vector3(sx * tk, wr, zz)
+			w.rotation_degrees = Vector3(0, 0, 90)
+			tank.add_child(w)
+			# built across x; the suspension turns the node a quarter about
+			# z as it spins it, which this takes back off
+			var wst := MeshKit.begin()
+			StreetCars._wheel(wst, Vector3.ZERO, wr, 0.22, sx)
+			var wm := MeshKit.mi(MeshKit.finish(wst, StreetCars.material()), "Wheel")
+			wm.rotation_degrees = Vector3(0, 0, -90)
+			w.add_child(wm)
+			tank._road_wheels.append({"node": w, "side": sx, "lat": sx * tk, "z": zz,
+				"rest_y": wr, "r": wr, "comp": 0.0, "steer": zz < 0.0})
+	tank._turret = Node3D.new()
+	tank._turret.name = "Turret"
+	tank._turret.position = Vector3(0, float(d["roof"]), cab_z)
+	tank.add_child(tank._turret)
+	tank._mantlet = Node3D.new()
+	tank._mantlet.name = "Mantlet"
+	tank._turret.add_child(tank._mantlet)
+	tank._muzzle = Node3D.new()
+	tank._muzzle.position = Vector3(0, 0, -1.0)
 	tank._mantlet.add_child(tank._muzzle)
 
 # --------------------------------------------------------------------------

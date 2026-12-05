@@ -1426,6 +1426,9 @@ class Debris extends Node3D:
 	var rest_offset := 0.3        # how far the centre sits above the ground
 	var life := 90.0
 	var floats := false           # settles on the sea instead of the seabed
+	## how far above itself a top still counts as what it lands on: a piece
+	## thrown onto a heap climbs onto it. Below zero, only what is under it.
+	var reach_up := 0.3
 	## A long piece -- a pole, a plank, a length of girder -- of this size in
 	## its own frame: when it comes down it lies along the ground on its broad
 	## side, not at whatever angle it was turning through. A scaffold pole left
@@ -1509,7 +1512,7 @@ class Debris extends Node3D:
 		_floor_n -= 1
 		if _floor_n <= 0 or gp.y > _floor_q + 0.5 or absf(gp.x - _floor_at.x) > 0.5 \
 				or absf(gp.z - _floor_at.y) > 0.5:
-			_floor_y = maxf(Sim.height_at(gp.x, gp.z), Obstacles.floor_under(gp.x, gp.z, gp.y + 0.3))
+			_floor_y = maxf(Sim.height_at(gp.x, gp.z), Obstacles.floor_under(gp.x, gp.z, gp.y + reach_up))
 			_floor_at = Vector2(gp.x, gp.z)
 			_floor_q = gp.y
 			_floor_n = 12

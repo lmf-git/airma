@@ -654,6 +654,8 @@ func open(takes: String, first: bool, faction: String, points := -1) -> void:
 			var kd: Dictionary = VehicleSpec.KINDS[k]
 			if String(kd.get("class", "")) in ["tel", "asat", "sam", "mlrs", "spg"]:
 				continue            # nothing that fights from twenty kilometres away
+			if bool(kd.get("civil", false)):
+				continue            # the cars are got into in the street
 			if String(kd.get("faction", "")) == faction:
 				mine.append(k)
 			else:
